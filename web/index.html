@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>视频文案提取</title>
+<link rel="stylesheet" href="/web/app.css">
+</head>
+<body>
+<div class="app">
+  <div class="topbar">
+    <h1><span>🎬</span> 竞品视频文案提取</h1>
+    <div class="userbar">
+      <span id="user-label"></span>
+      <form method="post" action="/logout"><button class="link-btn" type="submit">退出</button></form>
+    </div>
+  </div>
+
+  <!-- Tab 导航 -->
+  <div class="tabnav">
+    <button id="tab-extract"   class="tab-btn active" onclick="switchView('extract')">📝 文案提取</button>
+    <button id="tab-tasks"     class="tab-btn" onclick="switchView('tasks');loadTasks()">📋 我的任务</button>
+    <button id="tab-users"     class="tab-btn" onclick="switchView('users');loadUsers()" style="display:none">👤 用户管理</button>
+    <button id="tab-analyze"   class="tab-btn" onclick="switchView('analyze')">📊 文案分析</button>
+    <button id="tab-structure" class="tab-btn" onclick="switchView('structure')" style="display:none">📐 文案结构化</button>
+    <button id="tab-script"    class="tab-btn" onclick="switchView('script')"    style="display:none">🧬 脚本生成</button>
+  </div>
+
+  <!-- ===== 视图：文案提取 ===== -->
+  <div id="view-extract">
+  <div class="settings">
+    <h2>配置</h2>
+    <div class="form-grid">
+      <div class="form-group full">
+        <label>视频源类型</label>
+        <select id="source-type" onchange="onSourceTypeChange()">
+          <option value="direct">内网直链表（曝光/时间/类目 + 视频直链）</option>
+          <option value="douyin" selected>抖音链接表（标题/抖音链接/关键词，用 f2 下载）</option>
+          <option value="ygj">云管家详情页表（详情页 URL，经接口取视频）</option>
+        </select>
+      </div>
+      <div class="form-group full">
+        <label>Excel 文件路径 <span class="hint">（可上传，也可在服务器上复制完整路径）</span><span class="upload-btn" onclick="document.getElementById('excel-file').click()">上传 Excel</span></label>
+        <input id="excel-file" type="file" accept=".xlsx,.xls" style="display:none" onchange="uploadExcel()">
+        <input id="excel-path" type="text" value="" placeholder="粘贴 Excel 完整路径（带引号也行）" title="鼠标悬停查看完整路径" oninput="this.value=this.value.replace(/^\s*[&quot;&#39;]+|[&quot;&#39;]+\s*$/g,'');excelPathReal=this.value.trim();this.title=excelPathReal;clearTimeout(_pathTimer);_pathTimer=setTimeout(()=>{loadExcelSheets(excelPathReal);detectTotal();},600)">
+      </div>
+      <div class="form-group full" id="cookie-row" style="display:none">
+        <label>抖音 cookies.txt 路径 <span id="cookie-hint" class="hint"></span></label>
+        <input id="cookie-path" type="text" placeholder="">
+      </div>
+      <div class="form-group full" id="ygj-token-row" style="display:none">
+        <label>云管家 token <span id="ygj-token-hint" class="hint">（从浏览器接口请求头复制，本次运行使用）</span></label>
+        <input id="ygj-token" type="password" autocomplete="off" placeholder="服务器未配置时，粘贴 ygj-api 请求头里的 token">
+      </div>
+      <div class="form-group full" id="sheet-select-wrap" style="display:none">
+        <label>选择要提取的 Sheet（不勾选 = 全部）</label>
+        <div id="sheet-select-list"></div>
+        <div style="margin-top:8px;display:flex;gap:8px">
+          <button type="button" class="copy-btn" onclick="sheetSelectAll(true)">全选</button>
+          <button type="button" class="copy-btn" onclick="sheetSelectAll(false)">全不选</button>
+        </div>
+      </div>
+      <div class="form-group full">
+        <label>视频下载目录</label>
+        <input id="out-dir" type="text" value="">
+      </div>
+      <div class="form-group date-filter">
+        <label>起始日期 <span id="range-hint" class="hint"></span></label>
+        <input id="date-from" type="date" onchange="detectTotal()" onclick="this.showPicker&&this.showPicker()">
+      </div>
+      <div class="form-group date-filter">
+        <label>结束日期</label>
+        <input id="date-to" type="date" onchange="detectTotal()" onclick="this.showPicker&&this.showPicker()">
+      </div>
+      <div class="form-group full">
+        <label>处理条数 <span id="total-hint" onclick="fillTotal()"></span></label>
+        <input id="limit" type="number" placeholder="请输入条数" min="1" max="100000">
+      </div>
+      <div class="form-group">
+        <label>标点模式</label>
+        <select id="punct-mode">
+          <option value="none">不加标点（原始）</option>
+          <option value="simple" selected>简单标点（逗号句号）</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>并发数</label>
+        <input id="concurrency" type="number" value="3" min="1" max="10">
+      </div>
+    </div>
+  </div>
+
+  <div class="actions">
+    <button id="btn-start"    onclick="startJob()">▶ 开始提取</button>
+    <button id="btn-pause"    onclick="togglePause()" style="display:none">⏸ 暂停</button>
+    <button id="btn-stop"     onclick="stopJob()">■ 停止</button>
+    <button id="btn-download" onclick="downloadExcel()">⬇ 下载 Excel</button>
+    <button id="btn-clear"    onclick="clearSession()">✕ 清除记录</button>
+  </div>
+
+  <div class="progress-wrap">
+    <div class="progress-bar-bg"><div class="progress-bar" id="prog-bar"></div></div>
+    <div class="progress-text" id="prog-text">等待开始</div>
+  </div>
+  <div class="log-box" id="log-box"></div>
+
+  <div class="result-header">
+    <h2>识别结果</h2>
+    <span class="result-count" id="result-count">0 条</span>
+  </div>
+  <div class="table-wrap">
+    <table id="result-table">
+      <thead>
+        <tr><th>封面</th><th>曝光</th><th>时间</th><th>类目</th><th>抖音链接</th><th>文案</th><th>操作</th></tr>
+      </thead>
+      <tbody id="result-body">
+        <tr><td colspan="7" class="empty">暂无数据，点击"开始提取"</td></tr>
+      </tbody>
+    </table>
+  </div>
+  </div><!-- /view-extract -->
+
+  <!-- ===== 视图：我的任务 ===== -->
+  <div id="view-tasks" style="display:none">
+    <div class="actions">
+      <button onclick="loadTasks()">刷新任务列表</button>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th>提交时间</th><th>用户</th><th>类型</th><th>来源</th><th>状态</th><th>进度</th><th>文件</th><th>操作</th>
+        </tr></thead>
+        <tbody id="task-body"><tr><td colspan="8" class="empty">暂无任务</td></tr></tbody>
+      </table>
+    </div>
+  </div><!-- /view-tasks -->
+
+  <!-- ===== 视图：用户管理 ===== -->
+  <div id="view-users" style="display:none">
+    <div class="settings">
+      <h2>用户表上传</h2>
+      <div class="form-grid">
+        <div class="form-group full">
+          <label>用户表文件 <span class="hint">（支持 xlsx/csv；表头用"账号""密码"即可）</span></label>
+          <input id="users-file" type="file" accept=".xlsx,.xls,.csv">
+        </div>
+      </div>
+    </div>
+    <div class="actions">
+      <button onclick="uploadUsers()">上传并更新用户</button>
+      <button class="btn-sec" onclick="loadUsers()">刷新用户</button>
+    </div>
+    <div class="progress-text" id="users-status" style="margin:8px 0">上传后会合并到现有用户，不会删除旧账号。</div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>账号</th></tr></thead>
+        <tbody id="users-body"><tr><td class="empty">暂无数据</td></tr></tbody>
+      </table>
+    </div>
+  </div><!-- /view-users -->
+
+  <!-- ===== 视图：文案分析 ===== -->
+  <div id="view-analyze" style="display:none">
+    <div class="settings">
+      <h2>分析配置</h2>
+      <div class="form-grid">
+        <div class="form-group full">
+          <label>结果 Excel 路径 <span class="hint">（Shift+右键文件→复制为路径，粘贴进来）</span></label>
+          <input id="ana-path" type="text" placeholder="粘贴结果 Excel 完整路径（带引号也行）" oninput="this.value=this.value.replace(/^\s*[&quot;&#39;]+|[&quot;&#39;]+\s*$/g,'');if(this.value.trim())loadAnaProducts(this.value.trim())">
+        </div>
+        <div class="form-group full">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+            <input type="checkbox" id="ana-dedup" checked style="width:auto;cursor:pointer;accent-color:var(--accent)">
+            按抖音链接去重（同一视频只算一次，建议勾选）
+          </label>
+        </div>
+        <div class="form-group full" id="ana-product-wrap" style="display:none">
+          <label>按产品筛选（不勾选 = 分析全部）</label>
+          <div id="ana-product-list"></div>
+          <div style="margin-top:8px;display:flex;gap:8px">
+            <button type="button" class="copy-btn" onclick="anaSelectAll(true)">全选</button>
+            <button type="button" class="copy-btn" onclick="anaSelectAll(false)">全不选</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="actions">
+      <button id="btn-analyze" onclick="runAnalyze()">📊 开始分析</button>
+      <button class="btn-sec" id="btn-ana-download" onclick="downloadAnalysis()">⬇ 下载分析 Excel</button>
+    </div>
+    <div class="progress-text" id="ana-status" style="margin:8px 0">选择一个「文案提取结果」Excel，点击开始分析</div>
+
+    <div class="ana-tables">
+      <div class="result-header"><h2>① 精确高频句</h2><span class="result-count" id="sent-count">—</span></div>
+      <div class="table-wrap">
+        <table><thead><tr><th style="width:70px">出现视频</th><th style="width:100px">曝光总和</th><th style="width:90px">曝光ARPU</th><th style="width:55px">占比</th><th>高频句</th></tr></thead>
+          <tbody id="sent-body"><tr><td colspan="5" class="empty">暂无数据</td></tr></tbody>
+        </table>
+      </div>
+      <div class="result-header" style="margin-top:18px"><h2>② 高频短语（话术片段）</h2><span class="result-count" id="phrase-count">—</span></div>
+      <div class="table-wrap">
+        <table><thead><tr><th style="width:70px">出现视频</th><th style="width:100px">曝光总和</th><th style="width:90px">曝光ARPU</th><th style="width:50px">字数</th><th>话术片段</th></tr></thead>
+          <tbody id="phrase-body"><tr><td colspan="5" class="empty">暂无数据</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div id="ai-section" style="display:none">
+      <div class="result-header" style="margin-top:22px">
+        <h2>🤖 AI 话术总结（DeepSeek）</h2>
+      </div>
+      <div class="actions">
+        <button id="btn-ai" onclick="aiSummary()">✨ 让 AI 总结话术套路</button>
+      </div>
+      <div style="display:flex;gap:8px;margin:10px 0">
+        <input id="ai-question" type="text" placeholder="也可以直接追问，例如：护肤类最常用的开场钩子是什么？"
+               style="flex:1" onkeydown="if(event.key==='Enter')aiAsk()">
+        <button id="btn-ai-ask" onclick="aiAsk()" style="white-space:nowrap">提问</button>
+      </div>
+      <div id="ai-result" class="ai-result"></div>
+    </div>
+  </div><!-- /view-analyze -->
+
+  <!-- ===== 视图：文案结构化 ===== -->
+  <div id="view-structure" style="display:none">
+    <div class="settings">
+      <h2>结构化配置（DeepSeek 逐条拆解）</h2>
+      <div class="form-grid">
+        <div class="form-group full">
+          <label>结果 Excel 路径 <span class="hint">（Shift+右键文件→复制为路径，粘贴进来）</span><span class="upload-btn" onclick="document.getElementById('stru-file').click()">上传提取结果</span></label>
+          <input id="stru-file" type="file" accept=".xlsx" style="display:none" onchange="uploadStructureExcel('stru-file','stru-path','stru-text','已上传提取结果，填写条数后点「开始结构化」')">
+          <input id="stru-path" type="text" placeholder="粘贴结果 Excel 完整路径（带引号也行）" oninput="this.value=this.value.replace(/^\s*[&quot;&#39;]+|[&quot;&#39;]+\s*$/g,'')">
+        </div>
+        <div class="form-group full">
+          <label>高频句 Excel 路径 <span class="hint">（可选；支持文案分析导出的"精确高频句"表）</span><span class="upload-btn" onclick="document.getElementById('stru-hot-file').click()">上传高频句表</span></label>
+          <input id="stru-hot-file" type="file" accept=".xlsx" style="display:none" onchange="uploadStructureExcel('stru-hot-file','stru-hot-path','stru-text','已上传高频句表，结构化时会自动匹配命中')">
+          <input id="stru-hot-path" type="text" placeholder="粘贴高频句 Excel 完整路径；留空则使用本页刚分析出的高频句" oninput="this.value=this.value.replace(/^\s*[&quot;&#39;]+|[&quot;&#39;]+\s*$/g,'')">
+        </div>
+        <div class="form-group full">
+          <label>案例库路径 <span class="hint">（可选；支持训练集 JSONL 或结构化 Excel）</span><span class="upload-btn" onclick="document.getElementById('stru-case-file').click()">上传案例库</span></label>
+          <input id="stru-case-file" type="file" accept=".jsonl,.xlsx,.xlsm" style="display:none" onchange="uploadCaseLibrary()">
+          <input id="stru-case-path" type="text" placeholder="粘贴案例库 JSONL/结构化 Excel 完整路径；留空则不启用案例参考" oninput="this.value=this.value.replace(/^\s*[&quot;&#39;]+|[&quot;&#39;]+\s*$/g,'')">
+        </div>
+        <div class="form-group">
+          <label>处理条数</label>
+          <input id="stru-limit" type="number" placeholder="如 1000" min="1" max="100000">
+        </div>
+        <div class="form-group">
+          <label>DeepSeek 并发数 <span class="hint">(最高 100)</span></label>
+          <input id="stru-conc" type="number" value="20" min="1" max="100">
+        </div>
+        <div class="form-group">
+          <label>每条参考案例数 <span class="hint">(0-5)</span></label>
+          <input id="stru-case-k" type="number" value="3" min="0" max="5">
+        </div>
+        <div class="form-group full">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+            <input type="checkbox" id="stru-dedup" checked style="width:auto;cursor:pointer;accent-color:var(--accent)">
+            按抖音链接去重（同一视频只算一次，建议勾选）
+          </label>
+        </div>
+      </div>
+    </div>
+    <div class="actions">
+      <button id="btn-stru-start" onclick="startStructure()">📐 开始结构化</button>
+      <button id="btn-stru-stop"  onclick="stopStructure()" style="display:none">■ 停止</button>
+      <button class="btn-sec" onclick="downloadStructure()">⬇ 下载结构化 Excel</button>
+      <button class="btn-sec" onclick="exportTraining()">📦 导出训练集 JSONL</button>
+    </div>
+    <div class="progress-wrap">
+      <div class="progress-bar-bg"><div class="progress-bar" id="stru-bar"></div></div>
+      <div class="progress-text" id="stru-text">选择一个「文案提取结果」Excel，点击开始结构化</div>
+    </div>
+    <div class="log-box" id="stru-log"></div>
+
+    <div class="result-header"><h2>结构化结果</h2><span class="result-count" id="stru-count">0 条</span></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th style="min-width:200px">原文案</th><th>顺序拆解</th><th>钩子</th><th>痛点</th><th>功效</th><th>买点</th><th>促单</th><th>结构序列</th><th>备注</th><th>高频句命中</th>
+        </tr></thead>
+        <tbody id="stru-body"><tr><td colspan="10" class="empty">暂无数据，点击"开始结构化"</td></tr></tbody>
+      </table>
+    </div>
+
+    <div class="result-header" style="margin-top:22px"><h2>🧩 提炼通用脚本模板（DeepSeek）</h2></div>
+    <div class="actions">
+      <button id="btn-stru-tpl" onclick="structureTemplate()">✨ 从结构化结果提炼可复用模板</button>
+    </div>
+    <div id="stru-tpl-result" class="ai-result"></div>
+
+    <div class="result-header" style="margin-top:22px"><h2>📂 历史结构化 Excel → 训练集 JSONL</h2></div>
+    <div class="settings" style="margin-top:0">
+      <div class="form-group full">
+        <label>结构化 Excel 路径 <span class="hint">（会同时转换主表结构化样本，以及高频句归类/命中明细样本）</span></label>
+        <input id="train-excel-path" type="text" placeholder="粘贴已有的结构化结果 Excel 完整路径" oninput="this.value=this.value.replace(/^\s*[&quot;&#39;]+|[&quot;&#39;]+\s*$/g,'')">
+      </div>
+    </div>
+    <div class="actions">
+      <button id="btn-train-convert" onclick="convertExcelToJsonl()">🔄 转换并下载 JSONL</button>
+      <span id="train-convert-status" class="progress-text" style="margin-left:4px"></span>
+    </div>
+  </div><!-- /view-structure -->
+
+  <!-- ===== 视图：脚本生成 ===== -->
+  <div id="view-script" style="display:none">
+    <div class="settings">
+      <h2>① 素材库（来自文案结构化导出的 Excel）</h2>
+      <div class="form-grid">
+        <div class="form-group full">
+          <label>结构化 Excel 路径 <span class="hint">（含钩子/痛点/功效/买点/促单列的结构化结果）</span><span class="upload-btn" onclick="document.getElementById('gen-file').click()">上传结构化结果</span></label>
+          <input id="gen-file" type="file" accept=".xlsx" style="display:none" onchange="uploadStructureExcel('gen-file','gen-path','gen-lib-status','已上传，点「解析素材库」')">
+          <input id="gen-path" type="text" placeholder="粘贴结构化结果 Excel 完整路径（带引号也行）" oninput="this.value=this.value.replace(/^\s*[&quot;&#39;]+|[&quot;&#39;]+\s*$/g,'')">
+        </div>
+      </div>
+      <div class="actions" style="margin:14px 0 0">
+        <button id="btn-gen-parse" onclick="parseScriptMaterials()">🔍 解析素材库</button>
+        <span id="gen-lib-status" class="progress-text" style="margin-left:4px">解析后可按字段勾选要参与组合的素材</span>
+      </div>
+      <div id="gen-materials" style="margin-top:14px"></div>
+      <div id="gen-seq-wrap" style="display:none;margin-top:14px">
+        <label>结构序列（勾选用于组合的结构，括号内为该结构在竞品中的出现次数）</label>
+        <div id="gen-seq-list" style="margin-top:8px;display:flex;flex-direction:column;gap:6px"></div>
+      </div>
+    </div>
+
+    <div class="settings">
+      <h2>② 产品信息卡（生成的脚本只会使用这里的产品事实）</h2>
+      <div class="form-grid">
+        <div class="form-group full" style="flex-direction:row;align-items:center;gap:10px">
+          <label style="white-space:nowrap">已存产品</label>
+          <select id="gen-profile-select" onchange="applyProfile()" style="flex:1"><option value="">— 新建 / 选择已存产品 —</option></select>
+          <button type="button" class="copy-btn" style="padding:8px 14px" onclick="saveProfile()">💾 保存</button>
+          <button type="button" class="copy-btn" style="padding:8px 14px" onclick="deleteProfile()">🗑 删除</button>
+        </div>
+        <div class="form-group">
+          <label>产品名称（必填）</label>
+          <input id="gen-p-name" type="text" placeholder="如：XX 美白精华霜">
+        </div>
+        <div class="form-group">
+          <label>品类</label>
+          <input id="gen-p-category" type="text" placeholder="如：面部精华 / 代餐奶昔">
+        </div>
+        <div class="form-group full">
+          <label>核心成分</label>
+          <input id="gen-p-ingredients" type="text" placeholder="如：烟酰胺、玻尿酸、积雪草提取物">
+        </div>
+        <div class="form-group full">
+          <label>可用功效 <span class="hint hint-amber">（脚本只允许出现这里列出的功效，注意合规）</span></label>
+          <textarea id="gen-p-benefits" rows="2" placeholder="如：提亮肤色、补水保湿、改善暗沉（用顿号或逗号分隔）"></textarea>
+        </div>
+        <div class="form-group">
+          <label>适用人群</label>
+          <input id="gen-p-audience" type="text" placeholder="如：熬夜党、25-40岁女性、暗沉肌">
+        </div>
+        <div class="form-group">
+          <label>使用方法 / 场景</label>
+          <input id="gen-p-usage" type="text" placeholder="如：早晚洁面后取2泵涂全脸">
+        </div>
+        <div class="form-group">
+          <label>价格机制 / 优惠</label>
+          <input id="gen-p-offer" type="text" placeholder="如：今天直播间第二件半价，再送小样3支">
+        </div>
+        <div class="form-group">
+          <label>其他卖点</label>
+          <input id="gen-p-selling" type="text" placeholder="如：官旗发货、已售10万+、敏感肌可用">
+        </div>
+        <div class="form-group full">
+          <label>禁用词 <span class="hint hint-red">（绝对不能出现在脚本里的词）</span></label>
+          <input id="gen-p-banned" type="text" placeholder="如：美白、祛斑、治疗、第一、最强（用顿号或逗号分隔）">
+        </div>
+      </div>
+    </div>
+
+    <div class="settings">
+      <h2>③ 生成配置</h2>
+      <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr 1fr">
+        <div class="form-group">
+          <label>生成条数</label>
+          <input id="gen-count" type="number" value="10" min="1" max="100">
+        </div>
+        <div class="form-group">
+          <label>字数下限</label>
+          <input id="gen-wmin" type="number" value="150" min="50" max="1000">
+        </div>
+        <div class="form-group">
+          <label>字数上限</label>
+          <input id="gen-wmax" type="number" value="280" min="80" max="2000">
+        </div>
+        <div class="form-group">
+          <label>并发数 <span class="hint">(最高 20)</span></label>
+          <input id="gen-conc" type="number" value="5" min="1" max="20">
+        </div>
+      </div>
+    </div>
+
+    <div class="actions">
+      <button id="btn-gen-start" onclick="startScriptGen()">🧬 开始生成</button>
+      <button id="btn-gen-stop"  onclick="stopScriptGen()" style="display:none">■ 停止</button>
+      <button class="btn-sec" onclick="downloadScriptGen()">⬇ 下载脚本 Excel</button>
+    </div>
+    <div class="progress-wrap">
+      <div class="progress-bar-bg"><div class="progress-bar" id="gen-bar"></div></div>
+      <div class="progress-text" id="gen-text">解析素材库、填好产品信息卡后，点「开始生成」</div>
+    </div>
+    <div class="log-box" id="gen-log"></div>
+
+    <div class="result-header"><h2>生成结果</h2><span class="result-count" id="gen-count-label">0 条</span></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th style="width:44px">序号</th><th style="white-space:nowrap">结构序列</th><th style="min-width:320px">脚本</th><th style="width:50px">字数</th><th style="min-width:200px">素材组合（可溯源）</th><th style="width:60px">操作</th>
+        </tr></thead>
+        <tbody id="gen-body"><tr><td colspan="6" class="empty">暂无数据，点击"开始生成"</td></tr></tbody>
+      </table>
+    </div>
+  </div><!-- /view-script -->
+</div>
+
+<script src="/web/app.js"></script>
+</body>
+</html>

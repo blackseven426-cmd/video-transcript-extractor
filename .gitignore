@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+
+# 运行日志
+logs/
+*.log
+
+# 用户上传内容
+uploads/
+
+# 环境配置
+.env
+.venv/
+venv/
+
+# 凭据 / 密钥（明文账号密码不入库）
+platform_users.json
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# 运行产生的历史任务产物（封面 / xlsx / 中间文件，体量大）
+data/jobs/
+data/temp/
+
+# 第三方工具（独立 git 仓库，不纳入主库）
+AsrTools/
