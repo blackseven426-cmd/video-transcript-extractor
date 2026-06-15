@@ -6,25 +6,27 @@ $Port = if ($env:APP_PORT) { [int]$env:APP_PORT } else { 5678 }
 $HostName = if ($env:APP_HOST) { $env:APP_HOST } else { "127.0.0.1" }
 $OpenUrl = "http://localhost:$Port"
 
+# 读取 .env（密钥放这里，已被 .gitignore 忽略）
+$EnvFile = Join-Path $AppDir ".env"
+if (Test-Path $EnvFile) {
+    Get-Content $EnvFile | ForEach-Object {
+        $line = $_.Trim()
+        if ($line -and -not $line.StartsWith("#") -and $line.Contains("=")) {
+            $k, $v = $line.Split("=", 2)
+            $k = $k.Trim(); $v = $v.Trim()
+            if (-not [Environment]::GetEnvironmentVariable($k, "Process")) {
+                Set-Item "Env:$k" $v
+            }
+        }
+    }
+}
+
+# 非密钥的默认值
+if (-not $env:ENABLE_DEEPSEEK)   { $env:ENABLE_DEEPSEEK = "1" }
+if (-not $env:SCRIPT_GEN_MODEL)  { $env:SCRIPT_GEN_MODEL = "deepseek-v4-pro" }
+
 if (-not $env:DEEPSEEK_API_KEY) {
-    $env:DEEPSEEK_API_KEY = "REDACTED_DEEPSEEK_API_KEY"
-}
-
-if (-not $env:ENABLE_DEEPSEEK) {
-    $env:ENABLE_DEEPSEEK = "1"
-}
-
-# Script generation (tab "脚本生成"): pro model by default.
-# Set SCRIPT_GEN_API_KEY below to use a separate key; falls back to DEEPSEEK_API_KEY.
-if (-not $env:SCRIPT_GEN_MODEL) {
-    $env:SCRIPT_GEN_MODEL = "deepseek-v4-pro"
-}
-# if (-not $env:SCRIPT_GEN_API_KEY) {
-#     $env:SCRIPT_GEN_API_KEY = "sk-xxxx"
-# }
-
-if (-not $env:YGJ_TOKEN) {
-    $env:YGJ_TOKEN = "REDACTED_YGJ_TOKEN"
+    Write-Host "未检测到 DEEPSEEK_API_KEY，请复制 .env.example 为 .env 并填入密钥。AI 功能将不可用。" -ForegroundColor Yellow
 }
 
 # Stop the old process that is listening on this port.

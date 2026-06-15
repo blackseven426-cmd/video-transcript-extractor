@@ -2,6 +2,31 @@
 
 本地 Flask 服务，用于批量提取爆款视频文案、生成结构化拆解和参考脚本。多人通过浏览器登录后排队提交任务，结果存为 Excel 可下载。
 
+## 快速开始
+
+需要 `ffmpeg` 和 Python3（唯二的本地依赖）。密钥统一放在 `.env`（复制 `.env.example` 填写）。
+
+**macOS**
+
+```bash
+git clone https://github.com/blackseven426-cmd/video-transcript-extractor.git
+cd video-transcript-extractor
+./install.sh        # 自动装 Homebrew + python + ffmpeg + 依赖，并生成 .env
+# 编辑 .env 填入 DEEPSEEK_API_KEY、YGJ_TOKEN
+./start.sh          # 浏览器自动打开 http://localhost:5678（也可在访达双击 启动.command）
+```
+
+**Windows**
+
+```powershell
+cd "项目目录"
+python -m pip install -r requirements.txt
+copy .env.example .env   # 然后编辑 .env 填入密钥
+.\启动.ps1               # 浏览器自动打开 http://localhost:5678
+```
+
+详细部署：macOS 见 `部署说明-macOS.md`，Windows 见 `部署说明.md`。
+
 ## 技术栈
 
 - 后端：Flask（同步路由 + 单队列后台 worker）
@@ -12,18 +37,9 @@
 - 抖音下载：F2 框架（基于 cookies）
 - 存储：SQLite × 3（用户 / 抖音视频缓存 / 平台）
 
-## 启动
+## 启动说明
 
-详细部署见 `部署说明.md`。最简流程：
-
-```powershell
-cd "D:\软件\claude code\视频文案提取"
-python -m pip install -r requirements.txt
-.\启动.ps1
-# 浏览器自动开 http://localhost:5678
-```
-
-`启动.ps1` 已经内置 DeepSeek Key、云管家 Token 默认值，开箱即用；端口冲突会自动杀掉旧进程。
+`启动.ps1`（Windows）和 `start.sh` / `启动.command`（macOS）都会自动读取 `.env` 里的密钥，并在端口冲突时杀掉旧进程、启动后自动打开浏览器。密钥不再写死在脚本里，统一改到 `.env`（已被 `.gitignore` 忽略，不入库）。
 
 ## 目录
 

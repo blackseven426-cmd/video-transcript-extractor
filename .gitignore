@@ -21,6 +21,9 @@ venv/
 # 凭据 / 密钥（明文账号密码不入库）
 platform_users.json
 
+# SQLite 运行数据库（缓存 / 运行数据，不入库）
+*.db
+
 # 编辑器
 .vscode/
 .idea/
