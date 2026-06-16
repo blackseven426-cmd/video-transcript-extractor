@@ -1,4 +1,4 @@
-# Video transcript platform - PowerShell launcher
+﻿# Video transcript platform - PowerShell launcher
 $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $AppDir
 

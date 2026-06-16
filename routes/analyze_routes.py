@@ -51,7 +51,8 @@ def analyze_route():
             product_filter=products_filter if products_filter else None,
         )
         res = ana.analyze_texts(items)
-        out = os.path.join(os.path.dirname(p), f"文案分析_{time.strftime('%m%d_%H%M')}.xlsx")
+        base = os.path.splitext(os.path.basename(p))[0]
+        out = os.path.join(os.path.dirname(p), f"{base}-分析.xlsx")
         ana.save_analysis_excel(res, out)
         _analysis["path"] = out
         res["out_path"] = out

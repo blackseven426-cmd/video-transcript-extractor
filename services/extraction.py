@@ -29,6 +29,7 @@ def _safe_sheet_title(name, used):
 
 
 def _write_extract_sheet(ws, rows, cols):
+    from services.excel_format import beautify_worksheet
     ws.append(cols)
     for r in rows:
         ws.append(["" if c == "封面" else r.get(c, "") for c in cols])
@@ -40,11 +41,8 @@ def _write_extract_sheet(ws, rows, cols):
             cell.value = "查看封面"
             cell.hyperlink = "file:///" + cp.replace("\\", "/")
             cell.style = "Hyperlink"
-    ws.column_dimensions[cover_col].width = 12
-    cl = openpyxl.utils.get_column_letter(cols.index("文案") + 1)
-    ws.column_dimensions[cl].width = 80
-    for cell in ws[cl][1:]:
-        cell.alignment = Alignment(wrap_text=True)
+    beautify_worksheet(ws)
+    ws.auto_filter.ref = ws.dimensions
 
 
 def run_extraction(job_id, config):
@@ -146,37 +144,53 @@ def run_extraction(job_id, config):
                     log(f"任务异常: {e}", "error")
 
         if job["results"]:
-            out_path = os.path.join(out_dir, f"文案提取结果_{time.strftime('%m%d_%H%M')}.xlsx")
-            wb = openpyxl.Workbook()
+            saved_paths = []
             if source_type == "douyin":
                 cols = ["封面", "产品", "标题", "抖音链接", "关键词", "文案"]
                 groups = {}
                 for r in job["results"]:
                     groups.setdefault(r.get("产品") or "文案", []).append(r)
-                if len(groups) > 1:
-                    wb.remove(wb.active)
-                    used = set()
-                    for product, rows in groups.items():
-                        ws = wb.create_sheet(_safe_sheet_title(product, used))
-                        _write_extract_sheet(ws, rows, cols)
-                else:
+                used_files = set()
+                for product, rows in groups.items():
+                    file_base = re.sub(r'[\\/:*?"<>|]', "_", str(product or "文案")).strip()[:80] or "文案"
+                    fname = file_base + ".xlsx"
+                    suffix = 2
+                    while fname in used_files:
+                        fname = f"{file_base}_{suffix}.xlsx"
+                        suffix += 1
+                    used_files.add(fname)
+                    wb = openpyxl.Workbook()
                     ws = wb.active
-                    ws.title = _safe_sheet_title(next(iter(groups.keys()), "文案"), set())
-                    _write_extract_sheet(ws, job["results"], cols)
+                    ws.title = _safe_sheet_title(product, set())
+                    _write_extract_sheet(ws, rows, cols)
+                    out_path = os.path.join(out_dir, fname)
+                    wb.save(out_path)
+                    saved_paths.append(out_path)
+                    log(f"✓ 已保存: {fname}（{len(rows)} 条）", "success")
             elif source_type == "ygj":
                 cols = ["封面", "标题", "抖音链接", "三级类目", "二级类目", "时长", "文案"]
+                wb = openpyxl.Workbook()
                 ws = wb.active
                 ws.title = "文案"
                 _write_extract_sheet(ws, job["results"], cols)
+                out_path = os.path.join(out_dir, f"文案提取结果_{time.strftime('%m%d_%H%M')}.xlsx")
+                wb.save(out_path)
+                saved_paths.append(out_path)
+                log(f"✓ Excel 已保存: {out_path}", "success")
             else:
                 cols = ["封面", "曝光", "时间", "三级类目", "二级类目", "一级类目", "抖音链接", "文案"]
+                wb = openpyxl.Workbook()
                 ws = wb.active
                 ws.title = "文案"
                 _write_extract_sheet(ws, job["results"], cols)
-            wb.save(out_path)
-            job["out_path"] = out_path
-            update_task(job_id, out_path=out_path)
-            log(f"✓ Excel 已保存: {out_path}", "success")
+                out_path = os.path.join(out_dir, f"文案提取结果_{time.strftime('%m%d_%H%M')}.xlsx")
+                wb.save(out_path)
+                saved_paths.append(out_path)
+                log(f"✓ Excel 已保存: {out_path}", "success")
+            primary = saved_paths[0] if saved_paths else ""
+            job["out_path"] = primary
+            job["out_paths"] = saved_paths
+            update_task(job_id, out_path=primary)
 
         job["status"] = "done"
         update_task(job_id, status="done", done=len(job["results"]), out_path=job.get("out_path", ""))

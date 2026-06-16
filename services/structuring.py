@@ -10,6 +10,7 @@ import structure as stru
 from db import update_task
 from task_queue import _jobs
 from services.case_library import load_case_library, select_similar_cases
+from services.excel_format import beautify_worksheet
 from services.excel_parser import _clean_path
 
 
@@ -97,7 +98,7 @@ def _structure_one_job(d, total, job):
     text = d.get("文案", "")
     case_examples = select_similar_cases(text, job.get("case_library"), job.get("case_k", 3))
     res = stru.structure_one(text, hot_sentences=job.get("hot_sentences"), case_examples=case_examples)
-    row = {k: d.get(k, "") for k in ["曝光", "时间", "三级类目", "二级类目", "一级类目", "抖音链接", "文案"]}
+    row = {k: d.get(k, "") for k in ["抖音链接", "文案"]}
     row["_sheet_name"] = d.get("_sheet_name", "结构化")
     row["_row_order"] = d.get("_row_order", 0)
     row.update({f: res.get(f, "") for f in stru.FIELDS})
@@ -166,9 +167,10 @@ def run_structure(job_id, config):
                     log(f"异常: {e}", "error")
         job["seq_counter"] = Counter(r["结构序列"] for r in job["results"] if r.get("结构序列")).most_common()
         if job["results"]:
-            out = os.path.join(os.path.dirname(path), f"文案结构化_{time.strftime('%m%d_%H%M')}.xlsx")
+            base = os.path.splitext(os.path.basename(path))[0]
+            out = os.path.join(os.path.dirname(path), f"{base}-结构化.xlsx")
             wb = openpyxl.Workbook()
-            cols = ["曝光", "时间", "三级类目", "二级类目", "一级类目", "抖音链接", "文案", "顺序拆解"] + stru.FIELDS + ["结构序列", "备注"]
+            cols = ["抖音链接", "文案", "顺序拆解"] + stru.FIELDS + ["结构序列", "备注"]
             if any(r.get("高频句命中") for r in job["results"]):
                 cols.append("高频句命中")
             groups = defaultdict(list)
@@ -211,7 +213,8 @@ def _write_structure_sheet(ws, rows, cols):
     ws.append(cols)
     for r in sorted(rows, key=lambda x: x.get("_row_order", 0)):
         ws.append([r.get(c, "") for c in cols])
-    ws.column_dimensions[openpyxl.utils.get_column_letter(cols.index("文案") + 1)].width = 50
+    beautify_worksheet(ws)
+    ws.auto_filter.ref = ws.dimensions
 
 
 def _write_hot_sentence_sheets(wb, hot_sentences, results):
@@ -244,16 +247,12 @@ def _write_hot_sentence_sheets(wb, hot_sentences, results):
         counts = field_counts.get(sent, Counter())
         main = counts.most_common(1)[0][0] if counts else ""
         ws.append([sent, main, total_counts.get(sent, 0)] + [counts.get(f, 0) for f in stru.FIELDS] + [examples.get(sent, "")])
-    ws.column_dimensions["A"].width = 42
-    ws.column_dimensions["I"].width = 70
+    beautify_worksheet(ws)
     ws.auto_filter.ref = ws.dimensions
 
     ws2 = wb.create_sheet("高频句命中明细")
     ws2.append(["高频句", "所属字段", "抖音链接", "文案"])
     for row in details:
         ws2.append(row)
-    ws2.column_dimensions["A"].width = 42
-    ws2.column_dimensions["B"].width = 12
-    ws2.column_dimensions["C"].width = 28
-    ws2.column_dimensions["D"].width = 70
+    beautify_worksheet(ws2)
     ws2.auto_filter.ref = ws2.dimensions

@@ -25,13 +25,33 @@ def _job_dir(job_id):
     return os.path.join(JOBS_DIR, job_id)
 
 
-def _copy_input_to_job(job_id, path):
+def _sanitize_dirname(name):
+    import re
+    s = re.sub(r'[\\/:*?"<>|]', "_", str(name or "")).strip()
+    return s[:80] or "任务"
+
+
+def _make_readable_jobdir(src_excel_path):
+    import time
+    base = os.path.splitext(os.path.basename(src_excel_path))[0]
+    base = _sanitize_dirname(base)
+    folder = f"{base}_{time.strftime('%m%d_%H%M')}"
+    path = os.path.join(JOBS_DIR, folder)
+    suffix = 2
+    while os.path.exists(path):
+        path = os.path.join(JOBS_DIR, f"{folder}_{suffix}")
+        suffix += 1
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _copy_input_to_jobdir(job_dir, path):
     src = _clean_path(path)
     if not src or not os.path.exists(src):
         raise FileNotFoundError("Excel 文件不存在")
-    os.makedirs(_job_dir(job_id), exist_ok=True)
+    os.makedirs(job_dir, exist_ok=True)
     ext = os.path.splitext(src)[1] or ".xlsx"
-    dst = os.path.join(_job_dir(job_id), "input" + ext)
+    dst = os.path.join(job_dir, "input" + ext)
     if os.path.abspath(src) != os.path.abspath(dst):
         shutil.copy2(src, dst)
     return dst
@@ -57,10 +77,12 @@ def serve_web(filename):
 def start():
     config = request.json or {}
     job_id = str(uuid.uuid4())
-    job_dir = _job_dir(job_id)
-    os.makedirs(job_dir, exist_ok=True)
+    src_excel = _clean_path(config.get("excel_path", ""))
+    if not src_excel or not os.path.exists(src_excel):
+        return jsonify({"error": "Excel 文件不存在"}), 400
+    job_dir = _make_readable_jobdir(src_excel)
     try:
-        input_path = _copy_input_to_job(job_id, config.get("excel_path", ""))
+        input_path = _copy_input_to_jobdir(job_dir, config.get("excel_path", ""))
     except Exception as e:
         return jsonify({"error": str(e)}), 400
     config["excel_path"] = input_path
@@ -160,10 +182,36 @@ def download(job_id):
     if not user_can_access(job_id):
         return "not found", 404
     task = get_task(job_id) or {}
-    p = (_jobs.get(job_id) or {}).get("out_path") or task.get("out_path")
-    if not p or not os.path.exists(p):
+    job = _jobs.get(job_id) or {}
+    paths = job.get("out_paths") or []
+    if not paths:
+        jd = task.get("job_dir") or os.path.dirname(job.get("out_path") or task.get("out_path") or "")
+        if jd and os.path.isdir(jd):
+            import glob
+            paths = sorted(
+                p for p in glob.glob(os.path.join(jd, "*.xlsx"))
+                if not os.path.basename(p).startswith("input")
+                and "-分析" not in os.path.basename(p)
+            )
+        if not paths:
+            p = job.get("out_path") or task.get("out_path")
+            if p:
+                paths = [p]
+    paths = [p for p in paths if p and os.path.exists(p)]
+    if not paths:
         return "file not ready", 404
-    return send_file(p, as_attachment=True, download_name=os.path.basename(p))
+    if len(paths) == 1:
+        p = paths[0]
+        return send_file(p, as_attachment=True, download_name=os.path.basename(p))
+    import io, zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for p in paths:
+            zf.write(p, arcname=os.path.basename(p))
+    buf.seek(0)
+    folder_name = os.path.basename(os.path.dirname(paths[0])) or "文案提取结果"
+    return send_file(buf, mimetype="application/zip",
+                     as_attachment=True, download_name=f"{folder_name}.zip")
 
 
 @extract_bp.route("/tasks")

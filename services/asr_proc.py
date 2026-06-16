@@ -128,6 +128,9 @@ def process_one(item, idx, total, job, out_dir, punct_mode):
     if mp4_path and os.path.exists(mp4_path):
         if not os.path.exists(mp3_path):
             os.system(f'ffmpeg -i "{mp4_path}" -vn -ar 16000 -ac 1 -ab 128k "{mp3_path}" -y -loglevel quiet')
+        if not os.path.exists(mp3_path):
+            log("ffmpeg 转换失败，请确认 ffmpeg 已安装并在 PATH 中", "error")
+            return
         if not os.path.exists(cover_path):
             os.system(f'ffmpeg -i "{mp4_path}" -frames:v 1 -q:v 3 -vf scale=360:-1 "{cover_path}" -y -loglevel quiet')
         t0 = time.time()
