@@ -232,6 +232,26 @@ a.douyin-link:hover { text-decoration: underline; }
 }
 .upload-btn:hover { text-decoration: underline; }
 
+.drop-zone {
+  border: 2px dashed var(--sep);
+  border-radius: var(--radius);
+  padding: 24px 16px;
+  text-align: center;
+  color: var(--t3);
+  font-size: 13px;
+  cursor: pointer;
+  transition: border-color .2s var(--ease), background .2s var(--ease);
+}
+.drop-zone:hover, .drop-zone.drag-over {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+.drop-zone.has-file {
+  border-style: solid;
+  border-color: var(--accent);
+  color: var(--t1);
+}
+
 /* ── Status pills ── */
 .status-pill {
   display: inline-flex; align-items: center;

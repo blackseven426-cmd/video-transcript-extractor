@@ -6,6 +6,8 @@ import subprocess
 
 
 def cookies_txt_to_str(cookie_path):
+    if not cookie_path or not os.path.exists(cookie_path):
+        return ""
     pairs = []
     for l in open(cookie_path, encoding="utf-8", errors="ignore"):
         if l.startswith("#") or not l.strip():
@@ -16,9 +18,21 @@ def cookies_txt_to_str(cookie_path):
     return "; ".join(pairs)
 
 
+def _read_browser_cookie():
+    """读取插件推送的 cookie 文件（优先级最高）"""
+    p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                     "data", "douyin_cookie.txt")
+    if os.path.exists(p):
+        with open(p, encoding="utf-8") as f:
+            s = f.read().strip()
+        if s:
+            return s
+    return None
+
+
 def make_f2_config(cookie_path, out_dir):
     import yaml
-    cookie = cookies_txt_to_str(cookie_path)
+    cookie = _read_browser_cookie() or cookies_txt_to_str(cookie_path)
     conf = {"douyin": {
         "cookie": cookie, "mode": "one", "path": out_dir,
         "music": False, "cover": False, "desc": False, "folderize": False,

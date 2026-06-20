@@ -65,11 +65,13 @@ def run_extraction(job_id, config):
         os.makedirs(os.path.join(out_dir, "covers"), exist_ok=True)
         source_type = config.get("source_type", "direct")
         if source_type == "douyin":
+            from services.video import _read_browser_cookie
             cookie_path = (config.get("cookie_path", "") or DOUYIN_COOKIE_PATH).strip()
-            if not cookie_path or not os.path.exists(cookie_path):
-                log("抖音模式需要有效的 cookie 文件路径", "error")
+            has_browser_cookie = bool(_read_browser_cookie())
+            if not has_browser_cookie and (not cookie_path or not os.path.exists(cookie_path)):
+                log("抖音模式需要有效的 cookie（请安装浏览器插件或配置 cookie 文件）", "error")
                 job["status"] = "error"; q.put({"type": "done"}); return
-            f2cfg = make_f2_config(cookie_path, out_dir)
+            f2cfg = make_f2_config(cookie_path or "", out_dir)
             sheets_filter = config.get("sheets_filter") or None
             sf_desc = f"，sheet：{'/'.join(sheets_filter)}" if sheets_filter else ""
             log(f"解析抖音表，读取 {limit} 条{sf_desc}...")

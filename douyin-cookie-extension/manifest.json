@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "抖音 Cookie 同步",
+  "version": "1.0",
+  "description": "自动同步抖音 Cookie 到本地文案提取工具",
+  "permissions": ["cookies"],
+  "host_permissions": ["https://*.douyin.com/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://localhost:5678/*",
+        "http://127.0.0.1:5678/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "icons": {
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}

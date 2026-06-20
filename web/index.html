@@ -40,13 +40,15 @@
         </select>
       </div>
       <div class="form-group full">
-        <label>Excel 文件路径 <span class="hint">（可上传，也可在服务器上复制完整路径）</span><span class="upload-btn" onclick="document.getElementById('excel-file').click()">上传 Excel</span></label>
+        <label>Excel 文件</label>
         <input id="excel-file" type="file" accept=".xlsx,.xls" style="display:none" onchange="uploadExcel()">
-        <input id="excel-path" type="text" value="" placeholder="粘贴 Excel 完整路径（带引号也行）" title="鼠标悬停查看完整路径" oninput="this.value=this.value.replace(/^\s*[&quot;&#39;]+|[&quot;&#39;]+\s*$/g,'');excelPathReal=this.value.trim();this.title=excelPathReal;clearTimeout(_pathTimer);_pathTimer=setTimeout(()=>{loadExcelSheets(excelPathReal);detectTotal();},600)">
+        <div id="excel-drop" class="drop-zone" onclick="document.getElementById('excel-file').click()">
+          <span id="drop-label">点击或拖拽 Excel 文件到此处</span>
+        </div>
       </div>
       <div class="form-group full" id="cookie-row" style="display:none">
-        <label>抖音 cookies.txt 路径 <span id="cookie-hint" class="hint"></span></label>
-        <input id="cookie-path" type="text" placeholder="">
+        <label>抖音 Cookie <span id="cookie-hint" class="hint"></span></label>
+        <input id="cookie-path" type="text" placeholder="cookies.txt 路径">
       </div>
       <div class="form-group full" id="ygj-token-row" style="display:none">
         <label>云管家 token <span id="ygj-token-hint" class="hint">（从浏览器接口请求头复制，本次运行使用）</span></label>

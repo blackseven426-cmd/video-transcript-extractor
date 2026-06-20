@@ -34,7 +34,7 @@ copy .env.example .env   # 然后编辑 .env 填入密钥
 - ASR：本地 AsrTools（独立工具，需单独获取）
 - LLM：DeepSeek（v4-pro / v4-flash）
 - 视频/音频处理：ffmpeg（系统依赖，需自行安装）
-- 抖音下载：F2 框架（基于 cookies）
+- 抖音下载：F2 框架（Cookie 由浏览器插件自动同步）
 - 存储：SQLite × 3（用户 / 抖音视频缓存 / 平台）
 
 ## 启动说明
@@ -60,6 +60,7 @@ routes/             HTTP 路由（按域拆分）
   structure_routes.py   结构化拆解
   script_routes.py      参考脚本生成（默认 deepseek-v4-pro）
   upload_routes.py      文件上传
+  cookie_routes.py      浏览器 Cookie 接收
 
 services/           业务逻辑
   asr_proc.py           ASR 调用 + 文本清洗
@@ -88,6 +89,8 @@ douyin_videos.db    抖音视频缓存
 platform.db         平台数据
 platform_users.json 账号密码（不入库，含明文，按需用环境变量替代）
 
+douyin-cookie-extension/   Chrome 插件：自动同步抖音 Cookie
+
 CHANGELOG.md        版本变更记录
 部署说明.md         详细部署说明
 结构化提示词优化备忘.md
@@ -104,13 +107,25 @@ CHANGELOG.md        版本变更记录
 | `SCRIPT_GEN_MODEL` | 脚本生成模型 | `deepseek-v4-pro` |
 | `YGJ_TOKEN` | 云管家鉴权 token | 启动脚本内置 |
 | `PLATFORM_USERS_FILE` | 用户表路径 | `platform_users.json` |
-| `DOUYIN_COOKIE_PATH` | 抖音下载 cookies 路径 | — |
+| `DOUYIN_COOKIE_PATH` | 抖音下载 cookies 路径（有插件时可不填） | — |
 
 完整列表见 `部署说明.md`。
 
+## 抖音 Cookie 自动同步
+
+项目附带 Chrome 插件 `douyin-cookie-extension/`，安装后每次打开工具页面会自动从浏览器获取抖音 Cookie 并同步到后端，无需手动导出 cookies.txt。
+
+**安装步骤：**
+
+1. Chrome 打开 `chrome://extensions`，开启「开发者模式」
+2. 点击「加载已解压的扩展程序」，选择项目内的 `douyin-cookie-extension` 文件夹
+3. 确保 Chrome 已登录抖音
+
+之后每次打开 `http://localhost:5678`，Cookie 自动同步，前端会显示「浏览器 Cookie 已同步」。
+
 ## 任务流程
 
-1. 用户登录 → 上传 Excel（含视频链接）
+1. 用户登录 → 拖拽上传 Excel（含视频链接）
 2. 任务入队（单队列串行，避免风控 / 资源冲突）
 3. worker 处理：下载视频 → 提音轨 → ASR → 标点 → 可选结构化 → 生成 Excel
 4. 每个任务隔离到 `data/jobs/<任务ID>/`

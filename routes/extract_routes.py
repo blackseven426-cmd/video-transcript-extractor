@@ -226,12 +226,15 @@ def tasks():
 @extract_bp.route("/app_config")
 def app_config():
     from config import DEFAULT_EXCEL, DEFAULT_OUTDIR, DOUYIN_COOKIE_PATH, YGJ_TOKEN, SCRIPT_GEN_KEY
+    from routes.cookie_routes import COOKIE_FILE
+    browser_cookie = os.path.exists(COOKIE_FILE) and os.path.getsize(COOKIE_FILE) > 0
     return jsonify({
         "default_excel": DEFAULT_EXCEL,
         "default_outdir": DEFAULT_OUTDIR,
         "deepseek_enabled": bool(DEEPSEEK_KEY),
         "script_gen_enabled": bool(SCRIPT_GEN_KEY),
         "has_server_cookie": bool(DOUYIN_COOKIE_PATH),
+        "has_browser_cookie": browser_cookie,
         "has_ygj_token": bool(YGJ_TOKEN),
         "current_user": session.get("user", ""),
         "is_admin": session.get("user") == "admin",

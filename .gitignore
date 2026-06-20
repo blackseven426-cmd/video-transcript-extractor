@@ -34,5 +34,8 @@ platform_users.json
 data/jobs/
 data/temp/
 
+# 插件同步的 cookie（含登录态，不入库）
+data/douyin_cookie.txt
+
 # 第三方工具（独立 git 仓库，不纳入主库）
 AsrTools/
