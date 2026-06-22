@@ -13,6 +13,12 @@ let _analysis_done = false;
 let lastAnalysis = null;
 let struJobId = null, struEs = null, struCount = 0, struTotal = 0;
 
+const VIEW_TITLES = {
+  extract: '文案提取', tasks: '我的任务', users: '用户管理',
+  analyze: '文案分析', structure: '文案结构化', script: '脚本生成', edit: '自动剪辑',
+};
+let currentViewName = 'extract';
+
 // 页面加载时从后端获取配置
 window.addEventListener('DOMContentLoaded', async () => {
   try {
@@ -21,6 +27,8 @@ window.addEventListener('DOMContentLoaded', async () => {
     hasBrowserCookie = !!cfg.has_browser_cookie;
     hasYgjToken = !!cfg.has_ygj_token;
     document.getElementById('user-label').textContent = cfg.current_user;
+    const av = document.getElementById('user-avatar');
+    if (av && cfg.current_user) av.textContent = cfg.current_user.charAt(0).toUpperCase();
     if (cfg.default_excel) {
       excelPathReal = cfg.default_excel;
       const dl = document.getElementById('drop-label');
@@ -32,6 +40,9 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (cfg.script_gen_enabled) {
       document.getElementById('tab-script').style.display = '';
       loadProfiles();
+    }
+    if (cfg.auto_edit_enabled) {
+      document.getElementById('tab-edit').style.display = '';
     }
     if (cfg.deepseek_enabled) {
       document.getElementById('tab-structure').style.display = '';
@@ -61,6 +72,15 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   onSourceTypeChange();
   detectTotal();
+
+  // GSAP 入场动画
+  if (typeof gsap !== 'undefined') {
+    const visibleNav = [...document.querySelectorAll('.nav-item')].filter(el => el.style.display !== 'none');
+    gsap.from('.sidebar-brand', { opacity: 0, y: -20, duration: 0.5, ease: 'power2.out', clearProps: 'all' });
+    gsap.from(visibleNav, { opacity: 0, x: -16, duration: 0.3, stagger: 0.04, ease: 'power2.out', delay: 0.1, clearProps: 'all' });
+    gsap.from('.main-header', { opacity: 0, y: -10, duration: 0.35, ease: 'power2.out', delay: 0.15, clearProps: 'all' });
+    gsap.from('#view-extract', { opacity: 0, y: 16, duration: 0.4, ease: 'power2.out', delay: 0.25, clearProps: 'all' });
+  }
 
   const saved = localStorage.getItem('videoJobId');
   if (!saved) return;
@@ -177,13 +197,56 @@ function fillTotal() {
 }
 
 // ── 视图切换 ──
+const ALL_VIEWS = ['extract','tasks','users','analyze','structure','script','edit'];
+
 function switchView(v) {
-  ['extract','tasks','users','analyze','structure','script'].forEach(name => {
-    const view = document.getElementById('view-' + name);
-    const tab = document.getElementById('tab-' + name);
-    if (view) view.style.display = (v === name) ? '' : 'none';
-    if (tab) tab.classList.toggle('active', v === name);
+  ALL_VIEWS.forEach(name => {
+    const el = document.getElementById('tab-' + name);
+    if (el) el.classList.toggle('active', v === name);
   });
+  // 侧边栏导航项单独处理（tasks/users 不在侧边栏里了）
+  document.querySelectorAll('.sidebar-nav .nav-item').forEach(btn => {
+    const id = btn.id.replace('tab-', '');
+    btn.classList.toggle('active', v === id);
+  });
+
+  const title = document.getElementById('page-title');
+  if (title) title.textContent = VIEW_TITLES[v] || '';
+
+  // 移动端关闭侧边栏
+  if (window.innerWidth <= 768) closeSidebar();
+
+  const oldView = document.getElementById('view-' + currentViewName);
+  const newView = document.getElementById('view-' + v);
+
+  if (typeof gsap !== 'undefined' && oldView && newView && oldView !== newView) {
+    gsap.to(oldView, {
+      opacity: 0, duration: 0.12, ease: 'power2.in',
+      onComplete() {
+        oldView.style.display = 'none';
+        newView.style.display = '';
+        gsap.fromTo(newView, { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.28, ease: 'power2.out' });
+      }
+    });
+  } else {
+    ALL_VIEWS.forEach(name => {
+      const view = document.getElementById('view-' + name);
+      if (view) view.style.display = (v === name) ? '' : 'none';
+    });
+  }
+  currentViewName = v;
+}
+
+// ── 侧边栏 ──
+function toggleSidebar() {
+  const sidebar = document.getElementById('sidebar');
+  const overlay = document.getElementById('sidebar-overlay');
+  sidebar.classList.toggle('open');
+  overlay.classList.toggle('open');
+}
+function closeSidebar() {
+  document.getElementById('sidebar').classList.remove('open');
+  document.getElementById('sidebar-overlay').classList.remove('open');
 }
 
 // ── 用户管理 ──
@@ -713,8 +776,11 @@ function genAppend(row) {
     <td class="td-transcript" id="${id}">${escHtml(row['脚本'] || '（生成失败，见日志）')}</td>
     <td>${row['字数'] || '-'}</td>
     <td style="max-width:280px;word-break:break-all;color:#94a3b8;font-size:11px">${escHtml(row['素材组合'] || '')}</td>
-    <td><button class="copy-btn" onclick="copyText('${id}')">复制</button></td>`;
+    <td><button class="copy-btn" onclick="copyText('${id}')">复制</button> <button class="copy-btn" onclick="genToEdit(${row['序号']})">剪辑</button></td>`;
   tbody.appendChild(tr);
+  // 存储分段数据供剪辑使用
+  if (!window._genRows) window._genRows = {};
+  window._genRows[row['序号']] = row;
 }
 function downloadScriptGen() {
   if (!genJobId) { alert('请先完成生成'); return; }
@@ -999,4 +1065,199 @@ function copyText(id) {
 
 function escHtml(s) {
   return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+// ── 自动剪辑 ──
+let editSessionId = '';
+let editSegments = [];  // [{环节, 内容, asset_path, asset_name}]
+let editJobId = null, editEs = null;
+
+function editUploadScript() {
+  const fi = document.getElementById('edit-file');
+  if (!fi.files.length) return;
+  const fd = new FormData();
+  fd.append('file', fi.files[0]);
+  const dl = document.getElementById('edit-drop-label');
+  dl.textContent = '解析中…';
+  fetch('/edit_parse', { method: 'POST', body: fd })
+    .then(r => r.json())
+    .then(d => {
+      if (d.error) { dl.textContent = d.error; return; }
+      dl.textContent = fi.files[0].name;
+      document.getElementById('edit-drop').classList.add('has-file');
+      editRenderScriptList(d.scripts);
+    })
+    .catch(e => { dl.textContent = '上传失败: ' + e; });
+}
+
+function editRenderScriptList(scripts) {
+  const wrap = document.getElementById('edit-script-list-wrap');
+  const body = document.getElementById('edit-script-body');
+  if (!scripts.length) { wrap.style.display = 'none'; return; }
+  wrap.style.display = '';
+  body.innerHTML = scripts.map(s =>
+    `<tr>
+      <td>${escHtml(String(s['序号']))}</td>
+      <td style="white-space:nowrap;color:#6366f1">${escHtml(s['结构序列'])}</td>
+      <td class="td-transcript">${escHtml(s['脚本'])}</td>
+      <td>${escHtml(String(s['字数']))}</td>
+      <td><button class="copy-btn" onclick="editSelectScript(${s.index})">选择</button></td>
+    </tr>`
+  ).join('');
+  // 存储脚本数据供后续使用
+  window._editScripts = scripts;
+}
+
+function editSelectScript(index) {
+  const s = window._editScripts[index];
+  if (!s || !s['分段']) { alert('该脚本没有分段数据'); return; }
+  fetch('/edit_segments', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ segment_text: s['分段'] })
+  })
+    .then(r => r.json())
+    .then(d => {
+      if (d.error) { alert(d.error); return; }
+      editSessionId = Math.random().toString(36).slice(2, 14);
+      editSegments = d.segments.map(seg => ({...seg, asset_path: '', asset_name: ''}));
+      editRenderSegments();
+    });
+}
+
+function editRenderSegments() {
+  const wrap = document.getElementById('edit-segments-wrap');
+  const list = document.getElementById('edit-segments-list');
+  wrap.style.display = '';
+  list.innerHTML = editSegments.map((seg, i) => {
+    const hasAsset = !!seg.asset_path;
+    return `<div class="edit-seg-card">
+      <div class="edit-seg-header">
+        <span class="edit-seg-label">${escHtml(seg['环节'])}</span>
+        <span class="edit-seg-text">${escHtml(seg['内容'])}</span>
+      </div>
+      <div class="edit-seg-upload">
+        <input type="file" id="edit-asset-${i}" accept="video/*" style="display:none"
+               onchange="editUploadAsset(${i})">
+        <div class="edit-seg-drop ${hasAsset ? 'has-file' : ''}"
+             onclick="document.getElementById('edit-asset-${i}').click()">
+          <span>${hasAsset ? '✅ ' + escHtml(seg.asset_name) : '点击上传视频素材'}</span>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+  editUpdateStartBtn();
+}
+
+function editUploadAsset(index) {
+  const fi = document.getElementById('edit-asset-' + index);
+  if (!fi.files.length) return;
+  const fd = new FormData();
+  fd.append('file', fi.files[0]);
+  fd.append('session_id', editSessionId);
+  fd.append('label', editSegments[index]['环节']);
+  fd.append('index', String(index));
+  const card = fi.closest('.edit-seg-card');
+  const drop = card.querySelector('.edit-seg-drop span');
+  drop.textContent = '上传中…';
+  fetch('/edit_upload_asset', { method: 'POST', body: fd })
+    .then(r => r.json())
+    .then(d => {
+      if (d.error) { drop.textContent = d.error; return; }
+      editSessionId = d.session_id;
+      editSegments[index].asset_path = d.path;
+      editSegments[index].asset_name = d.filename;
+      editRenderSegments();
+    })
+    .catch(e => { drop.textContent = '上传失败'; });
+}
+
+function editUpdateStartBtn() {
+  const btn = document.getElementById('btn-edit-start');
+  const allReady = editSegments.length > 0 && editSegments.every(s => s.asset_path);
+  btn.disabled = !allReady;
+  btn.style.opacity = allReady ? '1' : '0.5';
+}
+
+function startAutoEdit() {
+  if (!editSegments.length) return;
+  const canvasVal = document.getElementById('edit-canvas').value.split('x');
+  const capcutUrl = document.getElementById('edit-capcut-url').value.trim();
+  const config = {
+    segments: editSegments.map(s => ({
+      '环节': s['环节'],
+      '内容': s['内容'],
+      asset_path: s.asset_path,
+    })),
+    voice: document.getElementById('edit-voice').value,
+    canvas: { width: parseInt(canvasVal[0]), height: parseInt(canvasVal[1]) },
+  };
+  if (capcutUrl) config.capcut_url = capcutUrl;
+
+  document.getElementById('edit-log').innerHTML = '';
+  document.getElementById('edit-bar').style.width = '0%';
+  document.getElementById('edit-text').textContent = '初始化…';
+  document.getElementById('btn-edit-start').disabled = true;
+  document.getElementById('btn-edit-stop').style.display = 'inline-block';
+
+  fetch('/edit_start', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify(config)
+  })
+    .then(r => r.json())
+    .then(data => {
+      if (data.error || !data.job_id) {
+        alert(data.error || '启动失败');
+        document.getElementById('btn-edit-start').disabled = false;
+        document.getElementById('btn-edit-stop').style.display = 'none';
+        return;
+      }
+      editJobId = data.job_id;
+      editEs = new EventSource('/stream/' + editJobId);
+      editEs.onmessage = function(e) {
+        const msg = JSON.parse(e.data);
+        if (msg.type === 'log') {
+          const div = document.createElement('div');
+          div.className = 'log-' + (msg.level || 'info');
+          div.textContent = msg.msg;
+          const box = document.getElementById('edit-log');
+          box.appendChild(div);
+          box.scrollTop = box.scrollHeight;
+        } else if (msg.type === 'progress') {
+          const pct = msg.total ? (msg.current / msg.total * 100) : 0;
+          document.getElementById('edit-bar').style.width = pct + '%';
+          document.getElementById('edit-text').textContent = `处理中 ${msg.current}/${msg.total}`;
+        } else if (msg.type === 'done') {
+          editEs.close();
+          document.getElementById('btn-edit-start').disabled = false;
+          document.getElementById('btn-edit-stop').style.display = 'none';
+          document.getElementById('edit-bar').style.width = '100%';
+          document.getElementById('edit-text').textContent = '✅ 草稿生成完成！可在剪映中打开';
+        }
+      };
+    });
+}
+
+function genToEdit(rowNum) {
+  const row = (window._genRows || {})[rowNum];
+  if (!row || !row['分段']) { alert('该脚本没有分段数据'); return; }
+  fetch('/edit_segments', {
+    method: 'POST',
+    headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ segment_text: row['分段'] })
+  })
+    .then(r => r.json())
+    .then(d => {
+      if (d.error) { alert(d.error); return; }
+      switchView('edit');
+      editSessionId = Math.random().toString(36).slice(2, 14);
+      editSegments = d.segments.map(seg => ({...seg, asset_path: '', asset_name: ''}));
+      editRenderSegments();
+    });
+}
+
+function stopAutoEdit() {
+  if (editJobId) fetch('/stop/' + editJobId, { method: 'POST' });
+  document.getElementById('edit-text').textContent = '正在停止…';
 }

@@ -233,6 +233,7 @@ def app_config():
         "default_outdir": DEFAULT_OUTDIR,
         "deepseek_enabled": bool(DEEPSEEK_KEY),
         "script_gen_enabled": bool(SCRIPT_GEN_KEY),
+        "auto_edit_enabled": True,
         "has_server_cookie": bool(DOUYIN_COOKIE_PATH),
         "has_browser_cookie": browser_cookie,
         "has_ygj_token": bool(YGJ_TOKEN),

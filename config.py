@@ -22,3 +22,7 @@ JOBS_DIR = os.getenv("JOBS_DIR", os.path.join(BASE_DIR, "data", "jobs"))
 APP_SECRET = os.getenv("APP_SECRET", "change-me-intranet-video-tool")
 USERS_FILE = os.getenv("PLATFORM_USERS_FILE", os.path.join(BASE_DIR, "platform_users.json"))
 PRODUCT_PROFILES_FILE = os.getenv("PRODUCT_PROFILES_FILE", os.path.join(BASE_DIR, "data", "product_profiles.json"))
+
+CAPCUT_MATE_URL = os.getenv("CAPCUT_MATE_URL", "http://localhost:30000")
+EDIT_ASSETS_DIR = os.getenv("EDIT_ASSETS_DIR", os.path.join(UPLOAD_DIR, "edit_assets"))
+TTS_DEFAULT_VOICE = os.getenv("TTS_DEFAULT_VOICE", "zh-CN-XiaoxiaoNeural")

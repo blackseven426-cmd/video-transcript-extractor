@@ -7,6 +7,7 @@ from routes.structure_routes import structure_bp
 from routes.script_routes import script_bp
 from routes.upload_routes import upload_bp
 from routes.cookie_routes import cookie_bp
+from routes.edit_routes import edit_bp
 
 
 def register_routes(app: Flask):
@@ -17,3 +18,4 @@ def register_routes(app: Flask):
     app.register_blueprint(script_bp)
     app.register_blueprint(upload_bp)
     app.register_blueprint(cookie_bp)
+    app.register_blueprint(edit_bp)
