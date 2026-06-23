@@ -4,7 +4,7 @@
 
 ## 快速开始
 
-需要 `ffmpeg` 和 Python3（唯二的本地依赖）。密钥统一放在 `.env`（复制 `.env.example` 填写）。
+需要 `ffmpeg` 和 Python 3.10+（唯二的本地依赖）。密钥统一放在 `.env`（复制 `.env.example` 填写）。
 
 **macOS**
 
@@ -13,7 +13,12 @@ git clone https://github.com/blackseven426-cmd/video-transcript-extractor.git
 cd video-transcript-extractor
 ./install.sh        # 自动装 Homebrew + python + ffmpeg + 依赖，并生成 .env
 # 编辑 .env 填入 DEEPSEEK_API_KEY、YGJ_TOKEN
+# 如需 Python 3.12 venv（推荐）：
+brew install python@3.12
+python3.12 -m venv .venv
+.venv/bin/pip install -r requirements.txt
 ./start.sh          # 浏览器自动打开 http://localhost:5678（也可在访达双击 启动.command）
+# 启动脚本会自动优先使用 .venv/bin/python
 ```
 
 **Windows**
@@ -34,7 +39,7 @@ copy .env.example .env   # 然后编辑 .env 填入密钥
 - ASR：本地 AsrTools（独立工具，需单独获取）
 - LLM：DeepSeek（v4-pro / v4-flash）
 - 视频/音频处理：ffmpeg（系统依赖，需自行安装）
-- 抖音下载：F2 框架（Cookie 由浏览器插件自动同步）
+- 抖音下载：F2 框架（Cookie 通过前端上传 cookies.txt 导入）
 - 存储：SQLite × 3（用户 / 抖音视频缓存 / 平台）
 
 ## 启动说明
@@ -89,7 +94,7 @@ douyin_videos.db    抖音视频缓存
 platform.db         平台数据
 platform_users.json 账号密码（不入库，含明文，按需用环境变量替代）
 
-douyin-cookie-extension/   Chrome 插件：自动同步抖音 Cookie
+douyin-cookie-extension/   Chrome 插件：可选的自动同步方式（推荐手动导入）
 
 CHANGELOG.md        版本变更记录
 部署说明.md         详细部署说明
@@ -107,21 +112,23 @@ CHANGELOG.md        版本变更记录
 | `SCRIPT_GEN_MODEL` | 脚本生成模型 | `deepseek-v4-pro` |
 | `YGJ_TOKEN` | 云管家鉴权 token | 启动脚本内置 |
 | `PLATFORM_USERS_FILE` | 用户表路径 | `platform_users.json` |
-| `DOUYIN_COOKIE_PATH` | 抖音下载 cookies 路径（有插件时可不填） | — |
+| `DOUYIN_COOKIE_PATH` | 抖音下载 cookies 路径（前端导入后可不填） | — |
 
 完整列表见 `部署说明.md`。
 
-## 抖音 Cookie 自动同步
+## 抖音 Cookie 导入
 
-项目附带 Chrome 插件 `douyin-cookie-extension/`，安装后每次打开工具页面会自动从浏览器获取抖音 Cookie 并同步到后端，无需手动导出 cookies.txt。
+F2 下载抖音视频需要有效的 Cookie。推荐使用 Chrome 插件 **Get cookies.txt LOCALLY** 导出，然后在前端上传。
 
-**安装步骤：**
+**步骤：**
 
-1. Chrome 打开 `chrome://extensions`，开启「开发者模式」
-2. 点击「加载已解压的扩展程序」，选择项目内的 `douyin-cookie-extension` 文件夹
-3. 确保 Chrome 已登录抖音
+1. 安装 Chrome 插件 [Get cookies.txt LOCALLY](https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc)
+2. 在 Chrome 中打开 `douyin.com` 并确认已登录
+3. 点击插件图标 → Export 导出 `cookies.txt`
+4. 在工具页面选择「抖音链接表」模式，将 `cookies.txt` 拖入 Cookie 上传区域
+5. 前端显示「Cookie 已导入 ✓」即可开始提取
 
-之后每次打开 `http://localhost:5678`，Cookie 自动同步，前端会显示「浏览器 Cookie 已同步」。
+Cookie 过期后重复上述步骤即可。项目仍保留 `douyin-cookie-extension/` 自动同步插件作为备选方案。
 
 ## 任务流程
 
