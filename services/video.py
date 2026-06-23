@@ -55,8 +55,10 @@ def download_douyin(url, out_dir, cfg_path):
     if found:
         return found[0]
     try:
+        env = {k: v for k, v in os.environ.items()
+               if k.lower() not in ("http_proxy", "https_proxy", "all_proxy")}
         subprocess.run([sys.executable, "-m", "f2", "dy", "-c", cfg_path, "-u", url],
-                       capture_output=True, timeout=180)
+                       capture_output=True, timeout=180, env=env)
     except Exception:
         return None
     found = glob.glob(os.path.join(out_dir, "**", f"{aid}*.mp4"), recursive=True)

@@ -52,12 +52,10 @@ window.addEventListener('DOMContentLoaded', async () => {
       opt.value = 'ai'; opt.textContent = 'AI 标点（DeepSeek）';
       pm.appendChild(opt);
     }
-    if (hasBrowserCookie) {
-      document.getElementById('cookie-hint').textContent = '（浏览器 Cookie 已同步）';
-    } else if (cfg.has_server_cookie) {
-      document.getElementById('cookie-hint').textContent = '（服务器已配置，通常不用填写）';
+    if (hasBrowserCookie || cfg.has_server_cookie) {
+      document.getElementById('cookie-hint').textContent = '（Cookie 已配置）';
     } else {
-      document.getElementById('cookie-hint').textContent = '（未检测到 Cookie，请安装浏览器插件或手动填写路径）';
+      document.getElementById('cookie-hint').textContent = '（未检测到 Cookie，请粘贴后保存）';
     }
     document.getElementById('ygj-token-hint').textContent = hasYgjToken
       ? '（服务器已配置，通常不用填写）'
@@ -66,8 +64,7 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   window.addEventListener('douyin-cookie-synced', () => {
     hasBrowserCookie = true;
-    document.getElementById('cookie-hint').textContent = '（浏览器 Cookie 已同步）';
-    document.getElementById('cookie-path').style.display = 'none';
+    document.getElementById('cookie-hint').textContent = '（Cookie 已配置）';
   });
 
   onSourceTypeChange();
@@ -141,7 +138,6 @@ function sheetSelectAll(checked) {
 function onSourceTypeChange() {
   const t = document.getElementById('source-type').value;
   document.getElementById('cookie-row').style.display = (t === 'douyin') ? '' : 'none';
-  document.getElementById('cookie-path').style.display = (hasBrowserCookie || hasServerCookie) ? 'none' : '';
   document.getElementById('ygj-token-row').style.display = (t === 'ygj') ? '' : 'none';
   document.querySelectorAll('.date-filter').forEach(e => e.style.display = (t === 'douyin' || t === 'ygj') ? 'none' : '');
   if (t === 'douyin') {
@@ -876,6 +872,21 @@ function uploadExcel(file) {
     const f = e.dataTransfer.files[0];
     if (f && /\.xlsx?$/i.test(f.name)) uploadExcel(f);
   });
+  const ckDrop = document.getElementById('cookie-drop');
+  if (!ckDrop) return;
+  ckDrop.addEventListener('dragover', e => { e.preventDefault(); ckDrop.classList.add('drag-over'); });
+  ckDrop.addEventListener('dragleave', () => ckDrop.classList.remove('drag-over'));
+  ckDrop.addEventListener('drop', e => {
+    e.preventDefault();
+    ckDrop.classList.remove('drag-over');
+    const f = e.dataTransfer.files[0];
+    if (f && /\.txt$/i.test(f.name)) {
+      const dt = new DataTransfer();
+      dt.items.add(f);
+      document.getElementById('cookie-file').files = dt.files;
+      uploadCookieFile();
+    }
+  });
 })();
 
 // ── 提取任务 ──
@@ -891,14 +902,14 @@ function startJob() {
     date_from:  document.getElementById('date-from').value,
     date_to:    document.getElementById('date-to').value,
     source_type: document.getElementById('source-type').value,
-    cookie_path: document.getElementById('cookie-path').value.trim(),
+    cookie_path: '',
     ygj_token: document.getElementById('ygj-token').value.trim(),
     sheets_filter: (selSheets.length > 0 && selSheets.length < allSheets.length) ? selSheets : [],
   };
   if (!config.excel_path) { alert('请填写 Excel 路径'); return; }
   if (!config.limit || config.limit < 1) { alert('请填写处理条数'); return; }
-  if (config.source_type === 'douyin' && !config.cookie_path && !hasServerCookie && !hasBrowserCookie) {
-    alert('抖音模式需要 Cookie，请安装浏览器插件或配置 cookies.txt');
+  if (config.source_type === 'douyin' && !hasServerCookie && !hasBrowserCookie) {
+    alert('抖音模式需要 Cookie，请先在上方粘贴并保存');
     return;
   }
   if (config.source_type === 'ygj' && !config.ygj_token && !hasYgjToken) {
@@ -987,6 +998,31 @@ function stopJob() {
 function downloadExcel() {
   if (!jobId) return;
   window.location.href = '/download/' + jobId;
+}
+
+function uploadCookieFile() {
+  const fi = document.getElementById('cookie-file');
+  if (!fi.files.length) return;
+  const fd = new FormData();
+  fd.append('file', fi.files[0]);
+  document.getElementById('cookie-drop-label').textContent = '上传中…';
+  fetch('/api/cookies/douyin_file', { method: 'POST', body: fd })
+    .then(r => r.json())
+    .then(d => {
+      if (d.ok) {
+        hasBrowserCookie = true;
+        document.getElementById('cookie-hint').textContent = '（Cookie 已导入 ✓）';
+        document.getElementById('cookie-drop-label').textContent = fi.files[0].name;
+        document.getElementById('cookie-drop').classList.add('has-file');
+      } else {
+        alert('导入失败: ' + (d.msg || ''));
+        document.getElementById('cookie-drop-label').textContent = '点击或拖拽 cookies.txt 文件到此处';
+      }
+    })
+    .catch(() => {
+      alert('导入失败，请检查服务是否运行');
+      document.getElementById('cookie-drop-label').textContent = '点击或拖拽 cookies.txt 文件到此处';
+    });
 }
 
 function appendLog(msg, level) {

@@ -185,6 +185,10 @@ def download(job_id):
     job = _jobs.get(job_id) or {}
     paths = job.get("out_paths") or []
     if not paths:
+        p = job.get("out_path") or task.get("out_path")
+        if p:
+            paths = [p]
+    if not paths:
         jd = task.get("job_dir") or os.path.dirname(job.get("out_path") or task.get("out_path") or "")
         if jd and os.path.isdir(jd):
             import glob
@@ -193,10 +197,6 @@ def download(job_id):
                 if not os.path.basename(p).startswith("input")
                 and "-分析" not in os.path.basename(p)
             )
-        if not paths:
-            p = job.get("out_path") or task.get("out_path")
-            if p:
-                paths = [p]
     paths = [p for p in paths if p and os.path.exists(p)]
     if not paths:
         return "file not ready", 404

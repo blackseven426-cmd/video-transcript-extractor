@@ -25,8 +25,11 @@ if [ -z "${DEEPSEEK_API_KEY}" ]; then
     echo "⚠️  未检测到 DEEPSEEK_API_KEY，请复制 .env.example 为 .env 并填入密钥。AI 功能将不可用。"
 fi
 
-# 选择 python 命令
-if command -v python3 >/dev/null 2>&1; then
+# 选择 python 命令：优先使用项目 venv
+VENV_PY="$(dirname "$0")/.venv/bin/python"
+if [ -x "${VENV_PY}" ]; then
+    PY="${VENV_PY}"
+elif command -v python3 >/dev/null 2>&1; then
     PY=python3
 else
     PY=python

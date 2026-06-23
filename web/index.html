@@ -95,7 +95,10 @@
       </div>
       <div class="form-group full" id="cookie-row" style="display:none">
         <label>抖音 Cookie <span id="cookie-hint" class="hint"></span></label>
-        <input id="cookie-path" type="text" placeholder="cookies.txt 路径">
+        <input id="cookie-file" type="file" accept=".txt" style="display:none" onchange="uploadCookieFile()">
+        <div class="drop-zone" id="cookie-drop" onclick="document.getElementById('cookie-file').click()">
+          <span id="cookie-drop-label">点击或拖拽 cookies.txt 文件到此处</span>
+        </div>
       </div>
       <div class="form-group full" id="ygj-token-row" style="display:none">
         <label>云管家 token <span id="ygj-token-hint" class="hint">（从浏览器接口请求头复制，本次运行使用）</span></label>
