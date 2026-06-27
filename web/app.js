@@ -40,6 +40,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (cfg.script_gen_enabled) {
       document.getElementById('tab-script').style.display = '';
       loadProfiles();
+      addProductCard();
     }
     if (cfg.auto_edit_enabled) {
       document.getElementById('tab-edit').style.display = '';
@@ -72,11 +73,8 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   // GSAP 入场动画
   if (typeof gsap !== 'undefined') {
-    const visibleNav = [...document.querySelectorAll('.nav-item')].filter(el => el.style.display !== 'none');
-    gsap.from('.sidebar-brand', { opacity: 0, y: -20, duration: 0.5, ease: 'power2.out', clearProps: 'all' });
-    gsap.from(visibleNav, { opacity: 0, x: -16, duration: 0.3, stagger: 0.04, ease: 'power2.out', delay: 0.1, clearProps: 'all' });
-    gsap.from('.main-header', { opacity: 0, y: -10, duration: 0.35, ease: 'power2.out', delay: 0.15, clearProps: 'all' });
-    gsap.from('#view-extract', { opacity: 0, y: 16, duration: 0.4, ease: 'power2.out', delay: 0.25, clearProps: 'all' });
+    gsap.from('.main-header', { opacity: 0, y: -10, duration: 0.35, ease: 'power2.out', clearProps: 'all' });
+    gsap.from('.workspace', { opacity: 0, y: 16, duration: 0.4, ease: 'power2.out', delay: 0.15, clearProps: 'all' });
   }
 
   const saved = localStorage.getItem('videoJobId');
@@ -121,7 +119,7 @@ function loadExcelSheets(path) {
       if (d.sheets && d.sheets.length > 1) {
         wrap.style.display = '';
         list.innerHTML = d.sheets.map(s =>
-          `<label style="display:flex;align-items:center;gap:5px;cursor:pointer;color:#cbd5e1;font-size:13px">
+          `<label style="display:flex;align-items:center;gap:5px;cursor:pointer;color:var(--text-2);font-size:13px">
             <input type="checkbox" class="sheet-cb" value="${escHtml(s)}" checked style="width:auto;cursor:pointer" onchange="detectTotal()">
             ${escHtml(s)}
           </label>`).join('');
@@ -194,55 +192,42 @@ function fillTotal() {
 
 // ── 视图切换 ──
 const ALL_VIEWS = ['extract','tasks','users','analyze','structure','script','edit'];
+const PIPE_VIEWS = ['extract','analyze','structure','script','edit'];
 
 function switchView(v) {
-  ALL_VIEWS.forEach(name => {
-    const el = document.getElementById('tab-' + name);
-    if (el) el.classList.toggle('active', v === name);
-  });
-  // 侧边栏导航项单独处理（tasks/users 不在侧边栏里了）
-  document.querySelectorAll('.sidebar-nav .nav-item').forEach(btn => {
-    const id = btn.id.replace('tab-', '');
-    btn.classList.toggle('active', v === id);
-  });
-
   const title = document.getElementById('page-title');
   if (title) title.textContent = VIEW_TITLES[v] || '';
 
-  // 移动端关闭侧边栏
-  if (window.innerWidth <= 768) closeSidebar();
+  const isPipe = PIPE_VIEWS.includes(v);
+  const workspace = document.getElementById('workspace');
 
-  const oldView = document.getElementById('view-' + currentViewName);
-  const newView = document.getElementById('view-' + v);
+  if (isPipe) {
+    workspace.style.display = '';
+    document.getElementById('view-tasks').style.display = 'none';
+    document.getElementById('view-users').style.display = 'none';
 
-  if (typeof gsap !== 'undefined' && oldView && newView && oldView !== newView) {
-    gsap.to(oldView, {
-      opacity: 0, duration: 0.12, ease: 'power2.in',
-      onComplete() {
-        oldView.style.display = 'none';
-        newView.style.display = '';
-        gsap.fromTo(newView, { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: 0.28, ease: 'power2.out' });
-      }
+    // 左栏：手风琴展开
+    PIPE_VIEWS.forEach(step => {
+      const ws = document.getElementById('ws-' + step);
+      if (ws) ws.classList.toggle('active', step === v);
     });
+
+    // 右栏：显示对应结果
+    PIPE_VIEWS.forEach(step => {
+      const r = document.getElementById('result-' + step);
+      if (r) r.style.display = (step === v) ? '' : 'none';
+    });
+
+    // 滚动左栏到当前步骤
+    const activeStep = document.getElementById('ws-' + v);
+    if (activeStep) activeStep.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   } else {
-    ALL_VIEWS.forEach(name => {
-      const view = document.getElementById('view-' + name);
-      if (view) view.style.display = (v === name) ? '' : 'none';
-    });
+    workspace.style.display = 'none';
+    document.getElementById('view-tasks').style.display = (v === 'tasks') ? '' : 'none';
+    document.getElementById('view-users').style.display = (v === 'users') ? '' : 'none';
   }
-  currentViewName = v;
-}
 
-// ── 侧边栏 ──
-function toggleSidebar() {
-  const sidebar = document.getElementById('sidebar');
-  const overlay = document.getElementById('sidebar-overlay');
-  sidebar.classList.toggle('open');
-  overlay.classList.toggle('open');
-}
-function closeSidebar() {
-  document.getElementById('sidebar').classList.remove('open');
-  document.getElementById('sidebar-overlay').classList.remove('open');
+  currentViewName = v;
 }
 
 // ── 用户管理 ──
@@ -339,7 +324,7 @@ function loadAnaProducts(path) {
       if (d.products && d.products.length > 0) {
         wrap.style.display = '';
         list.innerHTML = d.products.map(p =>
-          `<label style="display:flex;align-items:center;gap:5px;cursor:pointer;color:#cbd5e1;font-size:13px">
+          `<label style="display:flex;align-items:center;gap:5px;cursor:pointer;color:var(--text-2);font-size:13px">
             <input type="checkbox" class="ana-prod-cb" value="${escHtml(p)}" checked style="width:auto;cursor:pointer">
             ${escHtml(p)}
           </label>`).join('');
@@ -375,6 +360,7 @@ function runAnalyze() {
       _analysis_done = true;
       lastAnalysis = d;
       renderAna(d);
+      pipelineMarkDone('analyze', d.out_path || document.getElementById('ana-path').value.trim());
     })
     .catch(e => { document.getElementById('btn-analyze').disabled = false; st.textContent = '失败：' + e; });
 }
@@ -383,12 +369,12 @@ function renderAna(d) {
   const sb = document.getElementById('sent-body');
   document.getElementById('sent-count').textContent = d.sentences.length + ' 句';
   sb.innerHTML = d.sentences.length ? d.sentences.map(r =>
-    `<tr><td style="color:#10b981;font-weight:600">${r[1]}</td><td>${nf(r[2])}</td><td>${nf(r[3])}</td><td>${r[4]}%</td><td style="word-break:break-all">${escHtml(r[0])}</td></tr>`).join('')
+    `<tr><td style="color:var(--success);font-weight:600">${r[1]}</td><td>${nf(r[2])}</td><td>${nf(r[3])}</td><td>${r[4]}%</td><td style="word-break:break-all">${escHtml(r[0])}</td></tr>`).join('')
     : '<tr><td colspan="5" class="empty">没有出现多次的完全相同句（正常，口播文案多为相似句式，看下方高频短语）</td></tr>';
   const pb = document.getElementById('phrase-body');
   document.getElementById('phrase-count').textContent = d.phrases.length + ' 条';
   pb.innerHTML = d.phrases.length ? d.phrases.map(r =>
-    `<tr><td style="color:#10b981;font-weight:600">${r[2]}</td><td>${nf(r[3])}</td><td>${nf(r[4])}</td><td>${r[1]}</td><td style="word-break:break-all">${escHtml(r[0])}</td></tr>`).join('')
+    `<tr><td style="color:var(--success);font-weight:600">${r[2]}</td><td>${nf(r[3])}</td><td>${nf(r[4])}</td><td>${r[1]}</td><td style="word-break:break-all">${escHtml(r[0])}</td></tr>`).join('')
     : '<tr><td colspan="5" class="empty">暂无数据</td></tr>';
 }
 function downloadAnalysis() {
@@ -478,6 +464,9 @@ function startStructure() {
           document.getElementById('btn-stru-stop').style.display = 'none';
           document.getElementById('stru-bar').style.width = '100%';
           document.getElementById('stru-text').textContent = `结构化完成，共 ${struCount} 条`;
+          fetch('/status/' + struJobId).then(r => r.json()).then(d => {
+            pipelineMarkDone('structure', d.out_path || null);
+          }).catch(() => { pipelineMarkDone('structure', null); });
         }
       };
     });
@@ -494,9 +483,9 @@ function struAppend(row) {
   const tr = document.createElement('tr');
   const td = v => `<td style="max-width:240px;word-break:break-all">${escHtml(v || '')}</td>`;
   tr.innerHTML = td(row['文案']) + td(row['顺序拆解']) + td(row['钩子']) + td(row['痛点']) + td(row['功效'])
-    + td(row['买点']) + td(row['促单']) + `<td style="white-space:nowrap;color:#6366f1">${escHtml(row['结构序列'] || '')}</td>`
-    + `<td style="color:#dc2626;font-weight:500">${escHtml(row['备注'] || '')}</td>`
-    + `<td style="color:#f59e0b">${escHtml(row['高频句命中'] || '')}</td>`;
+    + td(row['买点']) + td(row['促单']) + `<td style="white-space:nowrap;color:var(--primary)">${escHtml(row['结构序列'] || '')}</td>`
+    + `<td style="color:var(--error);font-weight:500">${escHtml(row['备注'] || '')}</td>`
+    + `<td style="color:var(--warning)">${escHtml(row['高频句命中'] || '')}</td>`;
   tbody.appendChild(tr);
 }
 function downloadStructure() {
@@ -620,24 +609,101 @@ function renderGenSequences(seqs) {
   if (!seqs || !seqs.length) { wrap.style.display = 'none'; return; }
   wrap.style.display = '';
   list.innerHTML = seqs.map((x, i) =>
-    `<label style="display:flex;align-items:center;gap:6px;cursor:pointer;color:#cbd5e1;font-size:13px">
+    `<label style="display:flex;align-items:center;gap:6px;cursor:pointer;color:var(--text-2);font-size:13px">
       <input type="checkbox" class="gen-seq-cb" value="${escHtml(x[0])}" ${i < 5 ? 'checked' : ''} style="width:auto;cursor:pointer">
-      <span style="color:#6366f1">${escHtml(x[0])}</span><span style="color:#64748b">（${x[1]} 条）</span>
+      <span style="color:var(--primary)">${escHtml(x[0])}</span><span style="color:var(--text-3)">（${x[1]} 条）</span>
     </label>`).join('');
 }
 
-function collectProduct() {
+let productCards = [];
+let productIdCounter = 0;
+
+function addProductCard(profile) {
+  const id = ++productIdCounter;
+  const p = profile || {};
+  const card = { id, ...p };
+  productCards.push(card);
+  renderProductCards();
+  return id;
+}
+
+function removeProductCard(id) {
+  productCards = productCards.filter(c => c.id !== id);
+  renderProductCards();
+}
+
+function toggleProductCard(id) {
+  const el = document.getElementById('product-card-' + id);
+  if (el) el.classList.toggle('collapsed');
+}
+
+function renderProductCards() {
+  const list = document.getElementById('gen-product-list');
+  if (!list) return;
+  const FIELDS = [
+    ['name', '产品名称（必填）', '如：XX 美白精华霜'],
+    ['category', '品类', '如：面部精华 / 代餐奶昔'],
+    ['ingredients', '核心成分', '如：烟酰胺、玻尿酸、积雪草提取物', true],
+    ['benefits', '可用功效', '脚本只允许出现这里列出的功效，注意合规', true, true],
+    ['audience', '适用人群', '如：熬夜党、25-40岁女性、暗沉肌'],
+    ['usage', '使用方法 / 场景', '如：早晚洁面后取2泵涂全脸'],
+    ['offer', '价格机制 / 优惠', '如：今天直播间第二件半价，再送小样3支'],
+    ['selling_points', '其他卖点', '如：官旗发货、已售10万+、敏感肌可用'],
+    ['banned', '禁用词', '如：美白、祛斑、治疗、第一、最强', true],
+  ];
+  list.innerHTML = productCards.map(c => {
+    const title = c.name || '新产品';
+    const fields = FIELDS.map(([key, label, ph, full, textarea]) => {
+      const cls = full ? 'form-group full' : 'form-group';
+      const inp = textarea
+        ? `<textarea id="gp-${c.id}-${key}" rows="2" placeholder="${ph}">${escHtml(c[key] || '')}</textarea>`
+        : `<input id="gp-${c.id}-${key}" type="text" placeholder="${ph}" value="${escHtml(c[key] || '')}">`;
+      const hint = key === 'benefits' ? ' <span class="hint hint-amber">（注意合规）</span>'
+                 : key === 'banned' ? ' <span class="hint hint-red">（绝对不能出现在脚本里的词）</span>' : '';
+      return `<div class="${cls}"><label>${label}${hint}</label>${inp}</div>`;
+    }).join('');
+    return `<div class="product-card" id="product-card-${c.id}">
+      <div class="product-card-head" onclick="toggleProductCard(${c.id})">
+        <span class="product-tag">产品 ${productCards.indexOf(c) + 1}</span>
+        <b id="product-title-${c.id}">${escHtml(title)}</b>
+        <div class="product-card-actions">
+          <button type="button" class="copy-btn" onclick="event.stopPropagation();saveProductProfile(${c.id})">保存</button>
+          <button type="button" class="copy-btn" onclick="event.stopPropagation();removeProductCard(${c.id})">移除</button>
+        </div>
+        <span class="product-card-toggle">▾</span>
+      </div>
+      <div class="product-card-body"><div class="form-grid">${fields}</div></div>
+    </div>`;
+  }).join('');
+
+  productCards.forEach(c => {
+    const nameInp = document.getElementById('gp-' + c.id + '-name');
+    if (nameInp) {
+      nameInp.addEventListener('input', () => {
+        const t = document.getElementById('product-title-' + c.id);
+        if (t) t.textContent = nameInp.value.trim() || '新产品';
+      });
+    }
+  });
+}
+
+function collectProduct(cardId) {
+  const g = k => (document.getElementById('gp-' + cardId + '-' + k) || {}).value || '';
   return {
-    name: document.getElementById('gen-p-name').value.trim(),
-    category: document.getElementById('gen-p-category').value.trim(),
-    ingredients: document.getElementById('gen-p-ingredients').value.trim(),
-    benefits: document.getElementById('gen-p-benefits').value.trim(),
-    audience: document.getElementById('gen-p-audience').value.trim(),
-    usage: document.getElementById('gen-p-usage').value.trim(),
-    offer: document.getElementById('gen-p-offer').value.trim(),
-    selling_points: document.getElementById('gen-p-selling').value.trim(),
-    banned: document.getElementById('gen-p-banned').value.trim(),
+    name: g('name').trim(),
+    category: g('category').trim(),
+    ingredients: g('ingredients').trim(),
+    benefits: g('benefits').trim(),
+    audience: g('audience').trim(),
+    usage: g('usage').trim(),
+    offer: g('offer').trim(),
+    selling_points: g('selling_points').trim(),
+    banned: g('banned').trim(),
   };
+}
+
+function collectAllProducts() {
+  return productCards.map(c => collectProduct(c.id)).filter(p => p.name);
 }
 
 function loadProfiles() {
@@ -648,27 +714,19 @@ function loadProfiles() {
 }
 function renderProfileSelect() {
   const sel = document.getElementById('gen-profile-select');
-  const cur = sel.value;
-  sel.innerHTML = '<option value="">— 新建 / 选择已存产品 —</option>'
+  sel.innerHTML = '<option value="">— 选择已存产品添加到列表 —</option>'
     + Object.keys(genProfiles).map(n => `<option value="${escHtml(n)}">${escHtml(n)}</option>`).join('');
-  if (cur && genProfiles[cur] !== undefined) sel.value = cur;
 }
 function applyProfile() {
-  const name = document.getElementById('gen-profile-select').value;
+  const sel = document.getElementById('gen-profile-select');
+  const name = sel.value;
   const p = genProfiles[name];
   if (!p) return;
-  document.getElementById('gen-p-name').value = p.name || name;
-  document.getElementById('gen-p-category').value = p.category || '';
-  document.getElementById('gen-p-ingredients').value = p.ingredients || '';
-  document.getElementById('gen-p-benefits').value = p.benefits || '';
-  document.getElementById('gen-p-audience').value = p.audience || '';
-  document.getElementById('gen-p-usage').value = p.usage || '';
-  document.getElementById('gen-p-offer').value = p.offer || '';
-  document.getElementById('gen-p-selling').value = p.selling_points || '';
-  document.getElementById('gen-p-banned').value = p.banned || '';
+  addProductCard({ name: p.name || name, ...p });
+  sel.value = '';
 }
-function saveProfile() {
-  const p = collectProduct();
+function saveProductProfile(cardId) {
+  const p = collectProduct(cardId);
   if (!p.name) { alert('请先填写产品名称'); return; }
   fetch('/product_profiles', { method: 'POST', headers: {'Content-Type':'application/json'},
                                body: JSON.stringify({ name: p.name, profile: p }) })
@@ -677,7 +735,6 @@ function saveProfile() {
       if (d.error) { alert(d.error); return; }
       genProfiles = d.profiles || {};
       renderProfileSelect();
-      document.getElementById('gen-profile-select').value = p.name;
     });
 }
 function deleteProfile() {
@@ -690,10 +747,14 @@ function deleteProfile() {
     .then(d => { genProfiles = d.profiles || {}; renderProfileSelect(); });
 }
 
+let _genQueue = [];
+let _genQueueIdx = 0;
+
 function startScriptGen() {
   if (!genLibId) { alert('请先点「解析素材库」'); return; }
-  const product = collectProduct();
-  if (!product.name) { alert('请填写产品名称'); return; }
+  const products = collectAllProducts();
+  if (!products.length) { alert('请至少添加一个产品并填写名称'); return; }
+
   const selected = {};
   GEN_FIELDS.forEach(f => {
     const all = [...document.querySelectorAll(`.gen-cb[data-field="${f}"]`)];
@@ -701,32 +762,60 @@ function startScriptGen() {
     if (sel.length < all.length) selected[f] = sel;
   });
   const sequences = [...document.querySelectorAll('.gen-seq-cb:checked')].map(cb => cb.value);
-  const config = {
+
+  _genQueue = products.map(product => ({
     lib_id: genLibId,
     excel_path: document.getElementById('gen-path').value.trim(),
-    selected: selected,
-    sequences: sequences,
-    product: product,
+    selected,
+    sequences,
+    product,
     count: document.getElementById('gen-count').value,
     word_min: document.getElementById('gen-wmin').value,
     word_max: document.getElementById('gen-wmax').value,
     concurrency: document.getElementById('gen-conc').value,
-  };
+  }));
+  _genQueueIdx = 0;
+
   document.getElementById('gen-body').innerHTML = '';
   document.getElementById('gen-log').innerHTML = '';
   document.getElementById('gen-bar').style.width = '0%';
-  document.getElementById('gen-text').textContent = '初始化…';
   document.getElementById('btn-gen-start').disabled = true;
   document.getElementById('btn-gen-stop').style.display = 'inline-block';
   genResultCount = 0; genTotal = 0;
   document.getElementById('gen-count-label').textContent = '0 条';
+
+  runNextGenProduct();
+}
+
+function runNextGenProduct() {
+  if (_genQueueIdx >= _genQueue.length) {
+    document.getElementById('btn-gen-start').disabled = false;
+    document.getElementById('btn-gen-stop').style.display = 'none';
+    document.getElementById('gen-bar').style.width = '100%';
+    document.getElementById('gen-text').textContent = `全部完成，共 ${genResultCount} 条（${_genQueue.length} 个产品）`;
+    pipelineMarkDone('script', null);
+    return;
+  }
+  const config = _genQueue[_genQueueIdx];
+  const pName = config.product.name;
+  const pIdx = _genQueueIdx + 1;
+  const pTotal = _genQueue.length;
+  document.getElementById('gen-text').textContent = `[${pIdx}/${pTotal}] ${pName} 初始化…`;
+
+  const logDiv = document.createElement('div');
+  logDiv.className = 'log-info';
+  logDiv.textContent = `── 产品 ${pIdx}/${pTotal}：${pName} ──`;
+  logDiv.style.fontWeight = '700';
+  const box = document.getElementById('gen-log');
+  box.appendChild(logDiv); box.scrollTop = box.scrollHeight;
+
   fetch('/start_script_gen', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(config) })
     .then(r => r.json())
     .then(data => {
       if (data.error || !data.job_id) {
-        alert(data.error || '启动失败');
-        document.getElementById('btn-gen-start').disabled = false;
-        document.getElementById('btn-gen-stop').style.display = 'none';
+        alert(data.error || `产品「${pName}」启动失败`);
+        _genQueueIdx++;
+        runNextGenProduct();
         return;
       }
       genJobId = data.job_id;
@@ -737,27 +826,29 @@ function startScriptGen() {
           const div = document.createElement('div');
           div.className = 'log-' + (msg.level || 'info');
           div.textContent = msg.msg;
-          const box = document.getElementById('gen-log');
           box.appendChild(div); box.scrollTop = box.scrollHeight;
         } else if (msg.type === 'total') {
-          genTotal = msg.total;
+          genTotal += msg.total;
         } else if (msg.type === 'result') {
+          msg.row['产品'] = pName;
           genAppend(msg.row);
-          if (genTotal) document.getElementById('gen-bar').style.width = (msg.current / genTotal * 100) + '%';
-          document.getElementById('gen-text').textContent = `生成中 ${msg.current}/${genTotal}`;
+          document.getElementById('gen-text').textContent = `[${pIdx}/${pTotal}] ${pName} 生成中 ${msg.current}/${msg.total || '?'}`;
+          if (genTotal) document.getElementById('gen-bar').style.width = (genResultCount / genTotal * 100) + '%';
         } else if (msg.type === 'done') {
           genEs.close();
-          document.getElementById('btn-gen-start').disabled = false;
-          document.getElementById('btn-gen-stop').style.display = 'none';
-          document.getElementById('gen-bar').style.width = '100%';
-          document.getElementById('gen-text').textContent = `生成完成，共 ${genResultCount} 条`;
+          _genQueueIdx++;
+          runNextGenProduct();
         }
       };
     });
 }
 function stopScriptGen() {
+  _genQueue = [];
+  _genQueueIdx = 0;
   if (genJobId) fetch('/stop/' + genJobId, { method: 'POST' });
   document.getElementById('gen-text').textContent = '正在停止…';
+  document.getElementById('btn-gen-start').disabled = false;
+  document.getElementById('btn-gen-stop').style.display = 'none';
 }
 function genAppend(row) {
   const tbody = document.getElementById('gen-body');
@@ -765,18 +856,18 @@ function genAppend(row) {
   genResultCount++;
   document.getElementById('gen-count-label').textContent = genResultCount + ' 条';
   const tr = document.createElement('tr');
-  const id = 'gen-row-' + row['序号'];
+  const rid = 'gen-row-' + genResultCount;
+  const pTag = row['产品'] ? `<span style="font-size:10px;padding:1px 6px;border-radius:4px;background:var(--primary-bg);color:var(--primary);margin-right:4px">${escHtml(row['产品'])}</span>` : '';
   tr.innerHTML = `
-    <td>${row['序号']}</td>
-    <td style="white-space:nowrap;color:#6366f1">${escHtml(row['结构序列'] || '')}</td>
-    <td class="td-transcript" id="${id}">${escHtml(row['脚本'] || '（生成失败，见日志）')}</td>
+    <td>${genResultCount}</td>
+    <td style="white-space:nowrap;color:var(--primary)">${pTag}${escHtml(row['结构序列'] || '')}</td>
+    <td class="td-transcript" id="${rid}">${escHtml(row['脚本'] || '（生成失败，见日志）')}</td>
     <td>${row['字数'] || '-'}</td>
-    <td style="max-width:280px;word-break:break-all;color:#94a3b8;font-size:11px">${escHtml(row['素材组合'] || '')}</td>
-    <td><button class="copy-btn" onclick="copyText('${id}')">复制</button> <button class="copy-btn" onclick="genToEdit(${row['序号']})">剪辑</button></td>`;
+    <td style="max-width:280px;word-break:break-all;color:var(--text-3);font-size:11px">${escHtml(row['素材组合'] || '')}</td>
+    <td><button class="copy-btn" onclick="copyText('${rid}')">复制</button> <button class="copy-btn" onclick="genToEdit(${genResultCount})">剪辑</button></td>`;
   tbody.appendChild(tr);
-  // 存储分段数据供剪辑使用
   if (!window._genRows) window._genRows = {};
-  window._genRows[row['序号']] = row;
+  window._genRows[genResultCount] = row;
 }
 function downloadScriptGen() {
   if (!genJobId) { alert('请先完成生成'); return; }
@@ -828,6 +919,35 @@ function uploadCaseLibrary() {
     .catch(() => { status.textContent = '案例库上传失败'; });
 }
 
+function uploadResultExcel(fileId, pathId, dropId, labelId) {
+  const fi = document.getElementById(fileId);
+  const f = fi.files.length ? fi.files[0] : null;
+  if (!f) return;
+  const origName = f.name;
+  const fd = new FormData();
+  fd.append('file', f);
+  const label = document.getElementById(labelId);
+  const drop = document.getElementById(dropId);
+  label.textContent = '上传中…';
+  fetch('/upload_result', { method: 'POST', body: fd })
+    .then(r => r.json())
+    .then(d => {
+      if (d.path) {
+        document.getElementById(pathId).value = d.path;
+        label.textContent = origName;
+        drop.classList.add('has-file');
+        if (pathId === 'ana-path') loadAnaProducts(d.path);
+      } else {
+        label.textContent = d.error || '上传失败，点击重试';
+        drop.classList.remove('has-file');
+      }
+    })
+    .catch(() => {
+      label.textContent = '上传失败，点击重试';
+      drop.classList.remove('has-file');
+    });
+}
+
 function uploadExcel(file) {
   const fi = document.getElementById('excel-file');
   const f = file || (fi.files.length ? fi.files[0] : null);
@@ -873,19 +993,46 @@ function uploadExcel(file) {
     if (f && /\.xlsx?$/i.test(f.name)) uploadExcel(f);
   });
   const ckDrop = document.getElementById('cookie-drop');
-  if (!ckDrop) return;
-  ckDrop.addEventListener('dragover', e => { e.preventDefault(); ckDrop.classList.add('drag-over'); });
-  ckDrop.addEventListener('dragleave', () => ckDrop.classList.remove('drag-over'));
-  ckDrop.addEventListener('drop', e => {
-    e.preventDefault();
-    ckDrop.classList.remove('drag-over');
-    const f = e.dataTransfer.files[0];
-    if (f && /\.txt$/i.test(f.name)) {
-      const dt = new DataTransfer();
-      dt.items.add(f);
-      document.getElementById('cookie-file').files = dt.files;
-      uploadCookieFile();
-    }
+  if (ckDrop) {
+    ckDrop.addEventListener('dragover', e => { e.preventDefault(); ckDrop.classList.add('drag-over'); });
+    ckDrop.addEventListener('dragleave', () => ckDrop.classList.remove('drag-over'));
+    ckDrop.addEventListener('drop', e => {
+      e.preventDefault();
+      ckDrop.classList.remove('drag-over');
+      const f = e.dataTransfer.files[0];
+      if (f && /\.txt$/i.test(f.name)) {
+        const dt = new DataTransfer();
+        dt.items.add(f);
+        document.getElementById('cookie-file').files = dt.files;
+        uploadCookieFile();
+      }
+    });
+  }
+
+  const resultDrops = [
+    ['ana-drop', 'ana-file'],
+    ['stru-drop', 'stru-file'],
+    ['stru-hot-drop', 'stru-hot-file'],
+    ['stru-case-drop', 'stru-case-file'],
+    ['gen-drop', 'gen-file'],
+    ['train-excel-drop', 'train-excel-file'],
+  ];
+  resultDrops.forEach(([dropId, fileId]) => {
+    const d = document.getElementById(dropId);
+    if (!d) return;
+    d.addEventListener('dragover', e => { e.preventDefault(); d.classList.add('drag-over'); });
+    d.addEventListener('dragleave', () => d.classList.remove('drag-over'));
+    d.addEventListener('drop', e => {
+      e.preventDefault();
+      d.classList.remove('drag-over');
+      const f = e.dataTransfer.files[0];
+      if (f && /\.(xlsx?|jsonl)$/i.test(f.name)) {
+        const dt = new DataTransfer();
+        dt.items.add(f);
+        document.getElementById(fileId).files = dt.files;
+        document.getElementById(fileId).dispatchEvent(new Event('change'));
+      }
+    });
   });
 })();
 
@@ -976,6 +1123,9 @@ function connectStream() {
       }
       document.getElementById('prog-text').textContent = `完成！共 ${resultCount} 条`;
       loadTasks();
+      fetch('/status/' + jobId).then(r => r.json()).then(d => {
+        if (d.out_path) pipelineMarkDone('extract', d.out_path);
+      }).catch(() => {});
     }
   };
 }
@@ -1134,7 +1284,7 @@ function editRenderScriptList(scripts) {
   body.innerHTML = scripts.map(s =>
     `<tr>
       <td>${escHtml(String(s['序号']))}</td>
-      <td style="white-space:nowrap;color:#6366f1">${escHtml(s['结构序列'])}</td>
+      <td style="white-space:nowrap;color:var(--primary)">${escHtml(s['结构序列'])}</td>
       <td class="td-transcript">${escHtml(s['脚本'])}</td>
       <td>${escHtml(String(s['字数']))}</td>
       <td><button class="copy-btn" onclick="editSelectScript(${s.index})">选择</button></td>
@@ -1297,3 +1447,231 @@ function stopAutoEdit() {
   if (editJobId) fetch('/stop/' + editJobId, { method: 'POST' });
   document.getElementById('edit-text').textContent = '正在停止…';
 }
+
+// ── Pipeline 工作流 ──
+const pipeline = {
+  extractOutput: null,
+  analyzeOutput: null,
+  structureOutput: null,
+  scriptOutput: null,
+  completed: new Set(),
+};
+
+const PIPE_STEPS = ['extract', 'analyze', 'structure', 'script', 'edit'];
+
+function pipelineMarkDone(step, outputPath) {
+  pipeline.completed.add(step);
+  if (step === 'extract') pipeline.extractOutput = outputPath;
+  else if (step === 'analyze') pipeline.analyzeOutput = outputPath;
+  else if (step === 'structure') pipeline.structureOutput = outputPath;
+  else if (step === 'script') pipeline.scriptOutput = outputPath;
+  updatePipelineUI();
+  const nextEl = document.getElementById('next-' + step);
+  if (nextEl) nextEl.style.display = '';
+  if (outputPath) addArtifact(step, outputPath);
+  triggerAutoContinue(step);
+}
+
+function updatePipelineUI() {
+  PIPE_STEPS.forEach(step => {
+    const ws = document.getElementById('ws-' + step);
+    if (ws) ws.classList.toggle('done', pipeline.completed.has(step));
+  });
+}
+
+function pipelineNext(targetView) {
+  if (targetView === 'analyze' && pipeline.extractOutput) {
+    const inp = document.getElementById('ana-path');
+    inp.value = pipeline.extractOutput;
+    loadAnaProducts(pipeline.extractOutput);
+    document.getElementById('ana-auto-source').style.display = '';
+    document.getElementById('ana-path-wrap').style.display = 'none';
+  }
+  if (targetView === 'structure' && pipeline.extractOutput) {
+    const inp = document.getElementById('stru-path');
+    inp.value = pipeline.extractOutput;
+    document.getElementById('stru-auto-source').style.display = '';
+    document.getElementById('stru-path-wrap').style.display = 'none';
+  }
+  if (targetView === 'script' && pipeline.structureOutput) {
+    const inp = document.getElementById('gen-path');
+    inp.value = pipeline.structureOutput;
+    document.getElementById('gen-auto-source').style.display = '';
+    document.getElementById('gen-path-wrap').style.display = 'none';
+  }
+  switchView(targetView);
+}
+
+function toggleManualPath(prefix) {
+  const autoEl = document.getElementById(prefix + '-auto-source');
+  const pathEl = document.getElementById(prefix + '-path-wrap');
+  if (autoEl) autoEl.style.display = 'none';
+  if (pathEl) pathEl.style.display = '';
+}
+
+// Auto-continue after step completion
+const NEXT_STEP_MAP = { extract: 'analyze', analyze: 'structure', structure: 'script', script: 'edit' };
+const AUTO_STEPS = {
+  analyze: () => { document.getElementById('btn-analyze').click(); },
+  structure: () => { document.getElementById('btn-stru-start').click(); },
+  script: () => { document.getElementById('btn-gen-start').click(); },
+};
+let _autoContinueTimer = null;
+
+function triggerAutoContinue(completedStep) {
+  const next = NEXT_STEP_MAP[completedStep];
+  if (!next || !document.getElementById('auto-continue').checked) return;
+  const el = document.getElementById('auto-countdown');
+  const txt = document.getElementById('auto-countdown-text');
+  el.style.display = '';
+  let remaining = 3;
+  txt.textContent = `${remaining} 秒后自动开始「${VIEW_TITLES[next]}」…`;
+  _autoContinueTimer = setInterval(() => {
+    remaining--;
+    if (remaining <= 0) {
+      clearInterval(_autoContinueTimer);
+      _autoContinueTimer = null;
+      el.style.display = 'none';
+      pipelineNext(next);
+      const autoFn = AUTO_STEPS[next];
+      if (autoFn) setTimeout(autoFn, 300);
+    } else {
+      txt.textContent = `${remaining} 秒后自动开始「${VIEW_TITLES[next]}」…`;
+    }
+  }, 1000);
+}
+
+function cancelAutoContinue() {
+  if (_autoContinueTimer) { clearInterval(_autoContinueTimer); _autoContinueTimer = null; }
+  const el = document.getElementById('auto-countdown');
+  if (el) el.style.display = 'none';
+}
+
+// ── 产物库 ──
+const ARTIFACT_KEY = 'aihub_artifacts';
+const STEP_LABELS = { extract: '文案提取', analyze: '文案分析', structure: '结构化', script: '脚本生成', edit: '自动剪辑' };
+
+function loadArtifacts() {
+  try { return JSON.parse(localStorage.getItem(ARTIFACT_KEY)) || []; }
+  catch { return []; }
+}
+
+function saveArtifacts(list) {
+  localStorage.setItem(ARTIFACT_KEY, JSON.stringify(list));
+}
+
+function addArtifact(step, path, fileName) {
+  if (!path) return;
+  const list = loadArtifacts();
+  if (list.some(a => a.path === path)) return;
+  const name = fileName || path.split(/[/\\]/).pop();
+  list.push({ step, path, name, ts: Date.now() });
+  saveArtifacts(list);
+  renderArtifacts();
+}
+
+function removeArtifact(idx) {
+  const list = loadArtifacts();
+  list.splice(idx, 1);
+  saveArtifacts(list);
+  renderArtifacts();
+}
+
+function clearArtifacts() {
+  localStorage.removeItem(ARTIFACT_KEY);
+  renderArtifacts();
+}
+
+function toggleArtifactPanel() {
+  document.getElementById('artifact-panel').classList.toggle('collapsed');
+}
+
+function renderArtifacts() {
+  const list = loadArtifacts();
+  const panel = document.getElementById('artifact-panel');
+  const countEl = document.getElementById('artifact-count');
+  const listEl = document.getElementById('artifact-list');
+  if (!list.length) {
+    panel.style.display = 'none';
+    return;
+  }
+  panel.style.display = '';
+  countEl.textContent = list.length;
+  listEl.innerHTML = list.map((a, i) =>
+    `<div class="artifact-chip" draggable="true"
+          ondragstart="artifactDragStart(event, ${i})"
+          ondragend="artifactDragEnd(event)"
+          title="${escHtml(a.path)}">
+      <span class="artifact-chip-icon">📄</span>
+      <div class="artifact-chip-info">
+        <span class="artifact-chip-name">${escHtml(a.name)}</span>
+        <span class="artifact-chip-step">${STEP_LABELS[a.step] || a.step}</span>
+      </div>
+      <button class="artifact-chip-del" onclick="event.stopPropagation();removeArtifact(${i})" title="删除">×</button>
+    </div>`
+  ).join('');
+}
+
+function artifactDragStart(e, idx) {
+  const list = loadArtifacts();
+  const a = list[idx];
+  if (!a) return;
+  e.dataTransfer.setData('text/artifact-path', a.path);
+  e.dataTransfer.setData('text/artifact-name', a.name);
+  e.dataTransfer.effectAllowed = 'copy';
+  e.target.classList.add('dragging');
+  document.querySelectorAll('.drop-zone').forEach(d => {
+    d.addEventListener('dragover', artifactDropZoneOver);
+    d.addEventListener('dragleave', artifactDropZoneLeave);
+    d.addEventListener('drop', artifactDropZoneDrop);
+  });
+}
+
+function artifactDragEnd(e) {
+  e.target.classList.remove('dragging');
+  document.querySelectorAll('.drop-zone').forEach(d => {
+    d.classList.remove('artifact-drag-over');
+    d.removeEventListener('dragover', artifactDropZoneOver);
+    d.removeEventListener('dragleave', artifactDropZoneLeave);
+    d.removeEventListener('drop', artifactDropZoneDrop);
+  });
+}
+
+function artifactDropZoneOver(e) {
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'copy';
+  this.classList.add('artifact-drag-over');
+}
+
+function artifactDropZoneLeave(e) {
+  this.classList.remove('artifact-drag-over');
+}
+
+function artifactDropZoneDrop(e) {
+  e.preventDefault();
+  e.stopPropagation();
+  this.classList.remove('artifact-drag-over');
+  const path = e.dataTransfer.getData('text/artifact-path');
+  const name = e.dataTransfer.getData('text/artifact-name');
+  if (!path) return;
+
+  const dropMap = {
+    'excel-drop': { labelId: 'drop-label', callback: p => { excelPathReal = p; loadExcelSheets(p); detectTotal(); } },
+    'ana-drop': { pathId: 'ana-path', labelId: 'ana-drop-label', callback: p => loadAnaProducts(p) },
+    'stru-drop': { pathId: 'stru-path', labelId: 'stru-drop-label' },
+    'stru-hot-drop': { pathId: 'stru-hot-path', labelId: 'stru-hot-drop-label' },
+    'stru-case-drop': { pathId: 'stru-case-path', labelId: 'stru-case-drop-label' },
+    'gen-drop': { pathId: 'gen-path', labelId: 'gen-drop-label' },
+    'train-excel-drop': { pathId: 'train-excel-path', labelId: 'train-excel-drop-label' },
+  };
+
+  const cfg = dropMap[this.id];
+  if (!cfg) return;
+  if (cfg.pathId) document.getElementById(cfg.pathId).value = path;
+  document.getElementById(cfg.labelId).textContent = name;
+  this.classList.add('has-file');
+  if (cfg.callback) cfg.callback(path);
+}
+
+// 页面加载时渲染产物库
+renderArtifacts();

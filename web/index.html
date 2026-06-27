@@ -8,171 +8,558 @@
 </head>
 <body>
 
-<!-- Sidebar -->
-<aside class="sidebar" id="sidebar">
-  <div class="sidebar-brand">
-    <span class="brand-text">AIHUB</span>
-  </div>
-
-  <nav class="sidebar-nav">
-    <button id="tab-extract" class="nav-item active" onclick="switchView('extract')">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
-      <span class="nav-label">文案提取</span>
-    </button>
-    <button id="tab-analyze" class="nav-item" onclick="switchView('analyze')">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
-      <span class="nav-label">文案分析</span>
-    </button>
-    <button id="tab-structure" class="nav-item" onclick="switchView('structure')" style="display:none">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
-      <span class="nav-label">文案结构化</span>
-    </button>
-    <button id="tab-script" class="nav-item" onclick="switchView('script')" style="display:none">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-      <span class="nav-label">脚本生成</span>
-    </button>
-    <button id="tab-edit" class="nav-item" onclick="switchView('edit')" style="display:none">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="20" rx="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/></svg>
-      <span class="nav-label">自动剪辑</span>
-    </button>
-  </nav>
-
-  <div class="sidebar-footer">
-    <div class="sidebar-user">
-      <div class="user-avatar" id="user-avatar">U</div>
-      <span id="user-label"></span>
-    </div>
-    <div class="sidebar-footer-actions">
-      <button id="tab-users" class="footer-icon-btn" onclick="switchView('users');loadUsers()" title="用户管理" style="display:none">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-      </button>
-      <form method="post" action="/logout">
-        <button class="logout-btn" type="submit" title="退出登录">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
-        </button>
-      </form>
-    </div>
-  </div>
-</aside>
-
-<!-- Mobile sidebar overlay -->
-<div class="sidebar-overlay" id="sidebar-overlay" onclick="toggleSidebar()"></div>
-
 <!-- Main -->
 <div class="main-wrap">
   <header class="main-header">
-    <button class="hamburger" id="hamburger" onclick="toggleSidebar()">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
-    </button>
+    <span class="header-brand">AIHUB</span>
     <h1 id="page-title">文案提取</h1>
     <div class="header-spacer"></div>
     <button id="tab-tasks" class="header-icon-btn" onclick="switchView('tasks');loadTasks()" title="我的任务">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M9 14l2 2 4-4"/></svg>
     </button>
+    <button id="tab-users" class="header-icon-btn" onclick="switchView('users');loadUsers()" title="用户管理" style="display:none">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+    </button>
+    <div class="header-user">
+      <div class="user-avatar" id="user-avatar">U</div>
+      <span id="user-label"></span>
+    </div>
+    <form method="post" action="/logout" style="display:flex">
+      <button class="header-icon-btn" type="submit" title="退出登录">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+      </button>
+    </form>
   </header>
 
   <div class="main-content">
 
-  <!-- ===== 视图：文案提取 ===== -->
-  <div id="view-extract">
-  <div class="settings">
-    <h2>配置</h2>
-    <div class="form-grid">
-      <div class="form-group full">
-        <label>视频源类型</label>
-        <select id="source-type" onchange="onSourceTypeChange()">
-          <option value="direct">内网直链表（曝光/时间/类目 + 视频直链）</option>
-          <option value="douyin" selected>抖音链接表（标题/抖音链接/关键词，用 f2 下载）</option>
-          <option value="ygj">云管家详情页表（详情页 URL，经接口取视频）</option>
-        </select>
-      </div>
-      <div class="form-group full">
-        <label>Excel 文件</label>
-        <input id="excel-file" type="file" accept=".xlsx,.xls" style="display:none" onchange="uploadExcel()">
-        <div id="excel-drop" class="drop-zone" onclick="document.getElementById('excel-file').click()">
-          <span id="drop-label">点击或拖拽 Excel 文件到此处</span>
-        </div>
-      </div>
-      <div class="form-group full" id="cookie-row" style="display:none">
-        <label>抖音 Cookie <span id="cookie-hint" class="hint"></span></label>
-        <input id="cookie-file" type="file" accept=".txt" style="display:none" onchange="uploadCookieFile()">
-        <div class="drop-zone" id="cookie-drop" onclick="document.getElementById('cookie-file').click()">
-          <span id="cookie-drop-label">点击或拖拽 cookies.txt 文件到此处</span>
-        </div>
-      </div>
-      <div class="form-group full" id="ygj-token-row" style="display:none">
-        <label>云管家 token <span id="ygj-token-hint" class="hint">（从浏览器接口请求头复制，本次运行使用）</span></label>
-        <input id="ygj-token" type="password" autocomplete="off" placeholder="服务器未配置时，粘贴 ygj-api 请求头里的 token">
-      </div>
-      <div class="form-group full" id="sheet-select-wrap" style="display:none">
-        <label>选择要提取的 Sheet（不勾选 = 全部）</label>
-        <div id="sheet-select-list"></div>
-        <div style="margin-top:8px;display:flex;gap:8px">
-          <button type="button" class="copy-btn" onclick="sheetSelectAll(true)">全选</button>
-          <button type="button" class="copy-btn" onclick="sheetSelectAll(false)">全不选</button>
-        </div>
-      </div>
-      <div class="form-group full">
-        <label>视频下载目录</label>
-        <input id="out-dir" type="text" value="">
-      </div>
-      <div class="form-group date-filter">
-        <label>起始日期 <span id="range-hint" class="hint"></span></label>
-        <input id="date-from" type="date" onchange="detectTotal()" onclick="this.showPicker&&this.showPicker()">
-      </div>
-      <div class="form-group date-filter">
-        <label>结束日期</label>
-        <input id="date-to" type="date" onchange="detectTotal()" onclick="this.showPicker&&this.showPicker()">
-      </div>
-      <div class="form-group full">
-        <label>处理条数 <span id="total-hint" onclick="fillTotal()"></span></label>
-        <input id="limit" type="number" placeholder="请输入条数" min="1" max="100000">
-      </div>
-      <div class="form-group">
-        <label>标点模式</label>
-        <select id="punct-mode">
-          <option value="none">不加标点（原始）</option>
-          <option value="simple" selected>简单标点（逗号句号）</option>
-        </select>
-      </div>
-      <div class="form-group">
-        <label>并发数</label>
-        <input id="concurrency" type="number" value="3" min="1" max="10">
-      </div>
+  <!-- 产物库 -->
+  <div class="artifact-panel" id="artifact-panel" style="display:none">
+    <div class="artifact-header" onclick="toggleArtifactPanel()">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></svg>
+      <span>产物库</span>
+      <span class="artifact-count" id="artifact-count">0</span>
+      <span class="artifact-hint">拖到上传区即可使用</span>
+      <span class="artifact-toggle" id="artifact-toggle">▾</span>
     </div>
+    <div class="artifact-list" id="artifact-list"></div>
   </div>
 
-  <div class="actions">
-    <button id="btn-start"    onclick="startJob()">开始提取</button>
-    <button id="btn-pause"    onclick="togglePause()" style="display:none">暂停</button>
-    <button id="btn-stop"     onclick="stopJob()">停止</button>
-    <button id="btn-download" onclick="downloadExcel()">下载 Excel</button>
-    <button id="btn-clear"    onclick="clearSession()">清除记录</button>
-  </div>
+  <!-- ===== 工作区（双栏布局） ===== -->
+  <div class="workspace" id="workspace">
 
-  <div class="progress-wrap">
-    <div class="progress-bar-bg"><div class="progress-bar" id="prog-bar"></div></div>
-    <div class="progress-text" id="prog-text">等待开始</div>
-  </div>
-  <div class="log-box" id="log-box"></div>
+    <!-- ─── 左栏：步骤配置 ─── -->
+    <div class="ws-left" id="ws-left">
+      <div class="ws-toolbar">
+        <label class="ws-auto-label" title="步骤完成后自动启动下一步">
+          <input type="checkbox" id="auto-continue" style="width:auto;accent-color:var(--primary);cursor:pointer">
+          自动续跑
+        </label>
+      </div>
 
-  <div class="result-header">
-    <h2>识别结果</h2>
-    <span class="result-count" id="result-count">0 条</span>
-  </div>
-  <div class="table-wrap">
-    <table id="result-table">
-      <thead>
-        <tr><th>封面</th><th>曝光</th><th>时间</th><th>类目</th><th>抖音链接</th><th>文案</th><th>操作</th></tr>
-      </thead>
-      <tbody id="result-body">
-        <tr><td colspan="7" class="empty">暂无数据，点击"开始提取"</td></tr>
-      </tbody>
-    </table>
-  </div>
-  </div><!-- /view-extract -->
+      <!-- Step 1: 文案提取 -->
+      <div class="ws-step active" id="ws-extract">
+        <div class="ws-step-header" onclick="switchView('extract')">
+          <div class="ws-step-num"><span class="ws-num-text">1</span><span class="ws-check-icon">✓</span></div>
+          <span class="ws-step-name">文案提取</span>
+          <span class="ws-step-arrow">▾</span>
+        </div>
+        <div class="ws-step-body">
+          <div class="settings">
+            <h2>配置</h2>
+            <div class="form-grid">
+              <div class="form-group full">
+                <label>视频源类型</label>
+                <select id="source-type" onchange="onSourceTypeChange()">
+                  <option value="direct">内网直链表（曝光/时间/类目 + 视频直链）</option>
+                  <option value="douyin" selected>抖音链接表（标题/抖音链接/关键词，用 f2 下载）</option>
+                  <option value="ygj">云管家详情页表（详情页 URL，经接口取视频）</option>
+                </select>
+              </div>
+              <div class="form-group full">
+                <label>Excel 文件</label>
+                <input id="excel-file" type="file" accept=".xlsx,.xls" style="display:none" onchange="uploadExcel()">
+                <div id="excel-drop" class="drop-zone" onclick="document.getElementById('excel-file').click()">
+                  <span id="drop-label">点击或拖拽 Excel 文件到此处</span>
+                </div>
+              </div>
+              <div class="form-group full" id="cookie-row" style="display:none">
+                <label>抖音 Cookie <span id="cookie-hint" class="hint"></span></label>
+                <input id="cookie-file" type="file" accept=".txt" style="display:none" onchange="uploadCookieFile()">
+                <div class="drop-zone" id="cookie-drop" onclick="document.getElementById('cookie-file').click()">
+                  <span id="cookie-drop-label">点击或拖拽 cookies.txt 文件到此处</span>
+                </div>
+              </div>
+              <div class="form-group full" id="ygj-token-row" style="display:none">
+                <label>云管家 token <span id="ygj-token-hint" class="hint">（从浏览器接口请求头复制，本次运行使用）</span></label>
+                <input id="ygj-token" type="password" autocomplete="off" placeholder="服务器未配置时，粘贴 ygj-api 请求头里的 token">
+              </div>
+              <div class="form-group full" id="sheet-select-wrap" style="display:none">
+                <label>选择要提取的 Sheet（不勾选 = 全部）</label>
+                <div id="sheet-select-list"></div>
+                <div style="margin-top:8px;display:flex;gap:8px">
+                  <button type="button" class="copy-btn" onclick="sheetSelectAll(true)">全选</button>
+                  <button type="button" class="copy-btn" onclick="sheetSelectAll(false)">全不选</button>
+                </div>
+              </div>
+              <div class="form-group full">
+                <label>视频下载目录</label>
+                <input id="out-dir" type="text" value="">
+              </div>
+              <div class="form-group date-filter">
+                <label>起始日期 <span id="range-hint" class="hint"></span></label>
+                <input id="date-from" type="date" onchange="detectTotal()" onclick="this.showPicker&&this.showPicker()">
+              </div>
+              <div class="form-group date-filter">
+                <label>结束日期</label>
+                <input id="date-to" type="date" onchange="detectTotal()" onclick="this.showPicker&&this.showPicker()">
+              </div>
+              <div class="form-group full">
+                <label>处理条数 <span id="total-hint" onclick="fillTotal()"></span></label>
+                <input id="limit" type="number" placeholder="请输入条数" min="1" max="100000">
+              </div>
+              <div class="form-group">
+                <label>标点模式</label>
+                <select id="punct-mode">
+                  <option value="none">不加标点（原始）</option>
+                  <option value="simple" selected>简单标点（逗号句号）</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>并发数</label>
+                <input id="concurrency" type="number" value="3" min="1" max="10">
+              </div>
+            </div>
+          </div>
+          <div class="actions">
+            <button id="btn-start" onclick="startJob()">开始提取</button>
+            <button id="btn-pause" onclick="togglePause()" style="display:none">暂停</button>
+            <button id="btn-stop" onclick="stopJob()">停止</button>
+            <button id="btn-download" onclick="downloadExcel()">下载 Excel</button>
+            <button id="btn-clear" onclick="clearSession()">清除记录</button>
+          </div>
+        </div>
+      </div>
 
-  <!-- ===== 视图：我的任务 ===== -->
+      <!-- Step 2: 文案分析 -->
+      <div class="ws-step" id="ws-analyze">
+        <div class="ws-step-header" onclick="switchView('analyze')">
+          <div class="ws-step-num"><span class="ws-num-text">2</span><span class="ws-check-icon">✓</span></div>
+          <span class="ws-step-name">文案分析</span>
+          <span class="ws-step-arrow">▾</span>
+        </div>
+        <div class="ws-step-body">
+          <div class="settings">
+            <h2>分析配置</h2>
+            <div class="form-grid">
+              <div class="form-group full" id="ana-auto-source" style="display:none">
+                <div class="pipe-auto-hint">已自动使用上一步提取结果 · <a href="javascript:void(0)" onclick="toggleManualPath('ana')">手动指定文件</a></div>
+              </div>
+              <div class="form-group full" id="ana-path-wrap">
+                <label>提取结果 Excel</label>
+                <input id="ana-file" type="file" accept=".xlsx,.xls" style="display:none" onchange="uploadResultExcel('ana-file','ana-path','ana-drop','ana-drop-label')">
+                <div id="ana-drop" class="drop-zone" onclick="document.getElementById('ana-file').click()">
+                  <span id="ana-drop-label">点击或拖拽提取结果 Excel 到此处</span>
+                </div>
+                <input id="ana-path" type="hidden">
+              </div>
+              <div class="form-group full">
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+                  <input type="checkbox" id="ana-dedup" checked style="width:auto;cursor:pointer;accent-color:var(--primary)">
+                  按抖音链接去重（同一视频只算一次，建议勾选）
+                </label>
+              </div>
+              <div class="form-group full" id="ana-product-wrap" style="display:none">
+                <label>按产品筛选（不勾选 = 分析全部）</label>
+                <div id="ana-product-list"></div>
+                <div style="margin-top:8px;display:flex;gap:8px">
+                  <button type="button" class="copy-btn" onclick="anaSelectAll(true)">全选</button>
+                  <button type="button" class="copy-btn" onclick="anaSelectAll(false)">全不选</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="actions">
+            <button id="btn-analyze" onclick="runAnalyze()">开始分析</button>
+            <button class="btn-sec" id="btn-ana-download" onclick="downloadAnalysis()">下载分析 Excel</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Step 3: 结构化 -->
+      <div class="ws-step" id="ws-structure">
+        <div class="ws-step-header" onclick="switchView('structure')">
+          <div class="ws-step-num"><span class="ws-num-text">3</span><span class="ws-check-icon">✓</span></div>
+          <span class="ws-step-name">文案结构化</span>
+          <span class="ws-step-arrow">▾</span>
+        </div>
+        <div class="ws-step-body">
+          <div class="settings">
+            <h2>结构化配置（DeepSeek 逐条拆解）</h2>
+            <div class="form-grid">
+              <div class="form-group full" id="stru-auto-source" style="display:none">
+                <div class="pipe-auto-hint">已自动使用上一步提取结果 · <a href="javascript:void(0)" onclick="toggleManualPath('stru')">手动指定文件</a></div>
+              </div>
+              <div class="form-group full" id="stru-path-wrap">
+                <label>提取结果 Excel</label>
+                <input id="stru-file" type="file" accept=".xlsx" style="display:none" onchange="uploadResultExcel('stru-file','stru-path','stru-drop','stru-drop-label')">
+                <div id="stru-drop" class="drop-zone" onclick="document.getElementById('stru-file').click()">
+                  <span id="stru-drop-label">点击或拖拽提取结果 Excel 到此处</span>
+                </div>
+                <input id="stru-path" type="hidden">
+              </div>
+              <div class="form-group full">
+                <label>高频句 Excel <span class="hint">（可选；支持文案分析导出的"精确高频句"表）</span></label>
+                <input id="stru-hot-file" type="file" accept=".xlsx" style="display:none" onchange="uploadResultExcel('stru-hot-file','stru-hot-path','stru-hot-drop','stru-hot-drop-label')">
+                <div id="stru-hot-drop" class="drop-zone" onclick="document.getElementById('stru-hot-file').click()">
+                  <span id="stru-hot-drop-label">点击或拖拽高频句 Excel（可选）</span>
+                </div>
+                <input id="stru-hot-path" type="hidden">
+              </div>
+              <div class="form-group full">
+                <label>案例库 <span class="hint">（可选；支持训练集 JSONL 或结构化 Excel）</span></label>
+                <input id="stru-case-file" type="file" accept=".jsonl,.xlsx,.xlsm" style="display:none" onchange="uploadResultExcel('stru-case-file','stru-case-path','stru-case-drop','stru-case-drop-label')">
+                <div id="stru-case-drop" class="drop-zone" onclick="document.getElementById('stru-case-file').click()">
+                  <span id="stru-case-drop-label">点击或拖拽案例库 JSONL/Excel（可选）</span>
+                </div>
+                <input id="stru-case-path" type="hidden">
+              </div>
+              <div class="form-group">
+                <label>处理条数</label>
+                <input id="stru-limit" type="number" placeholder="如 1000" min="1" max="100000">
+              </div>
+              <div class="form-group">
+                <label>并发数 <span class="hint">(最高 100)</span></label>
+                <input id="stru-conc" type="number" value="20" min="1" max="100">
+              </div>
+              <div class="form-group">
+                <label>每条参考案例数 <span class="hint">(0-5)</span></label>
+                <input id="stru-case-k" type="number" value="3" min="0" max="5">
+              </div>
+              <div class="form-group full">
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+                  <input type="checkbox" id="stru-dedup" checked style="width:auto;cursor:pointer;accent-color:var(--primary)">
+                  按抖音链接去重（同一视频只算一次，建议勾选）
+                </label>
+              </div>
+            </div>
+          </div>
+          <div class="actions">
+            <button id="btn-stru-start" onclick="startStructure()">开始结构化</button>
+            <button id="btn-stru-stop" onclick="stopStructure()" style="display:none">停止</button>
+            <button class="btn-sec" onclick="downloadStructure()">下载结构化 Excel</button>
+            <button class="btn-sec" onclick="exportTraining()">导出训练集 JSONL</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Step 4: 脚本生成 -->
+      <div class="ws-step" id="ws-script">
+        <div class="ws-step-header" onclick="switchView('script')">
+          <div class="ws-step-num"><span class="ws-num-text">4</span><span class="ws-check-icon">✓</span></div>
+          <span class="ws-step-name">脚本生成</span>
+          <span class="ws-step-arrow">▾</span>
+        </div>
+        <div class="ws-step-body">
+          <div class="settings">
+            <h2>素材库（来自文案结构化导出的 Excel）</h2>
+            <div class="form-grid">
+              <div class="form-group full" id="gen-auto-source" style="display:none">
+                <div class="pipe-auto-hint">已自动使用上一步结构化结果 · <a href="javascript:void(0)" onclick="toggleManualPath('gen')">手动指定文件</a></div>
+              </div>
+              <div class="form-group full" id="gen-path-wrap">
+                <label>结构化结果 Excel</label>
+                <input id="gen-file" type="file" accept=".xlsx" style="display:none" onchange="uploadResultExcel('gen-file','gen-path','gen-drop','gen-drop-label')">
+                <div id="gen-drop" class="drop-zone" onclick="document.getElementById('gen-file').click()">
+                  <span id="gen-drop-label">点击或拖拽结构化结果 Excel 到此处</span>
+                </div>
+                <input id="gen-path" type="hidden">
+              </div>
+            </div>
+            <div class="actions" style="margin:14px 0 0">
+              <button id="btn-gen-parse" onclick="parseScriptMaterials()">解析素材库</button>
+              <span id="gen-lib-status" class="progress-text" style="margin-left:4px">解析后可按字段勾选要参与组合的素材</span>
+            </div>
+          </div>
+
+          <div class="settings">
+            <h2>产品信息卡（生成的脚本只会使用这里的产品事实）</h2>
+            <div class="form-group full" style="flex-direction:row;align-items:center;gap:10px;margin-bottom:14px">
+              <label style="white-space:nowrap">快速添加</label>
+              <select id="gen-profile-select" onchange="applyProfile()" style="flex:1"><option value="">— 选择已存产品添加到列表 —</option></select>
+              <button type="button" class="copy-btn" style="padding:8px 14px" onclick="addProductCard()">新增产品</button>
+            </div>
+            <div id="gen-product-list"></div>
+          </div>
+
+          <div class="settings">
+            <h2>生成配置</h2>
+            <div class="form-grid">
+              <div class="form-group">
+                <label>生成条数</label>
+                <input id="gen-count" type="number" value="10" min="1" max="100">
+              </div>
+              <div class="form-group">
+                <label>字数下限</label>
+                <input id="gen-wmin" type="number" value="150" min="50" max="1000">
+              </div>
+              <div class="form-group">
+                <label>字数上限</label>
+                <input id="gen-wmax" type="number" value="280" min="80" max="2000">
+              </div>
+              <div class="form-group">
+                <label>并发数 <span class="hint">(最高 20)</span></label>
+                <input id="gen-conc" type="number" value="5" min="1" max="20">
+              </div>
+            </div>
+          </div>
+
+          <div class="actions">
+            <button id="btn-gen-start" onclick="startScriptGen()">开始生成</button>
+            <button id="btn-gen-stop" onclick="stopScriptGen()" style="display:none">停止</button>
+            <button class="btn-sec" onclick="downloadScriptGen()">下载脚本 Excel</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Step 5: 自动剪辑 -->
+      <div class="ws-step" id="ws-edit">
+        <div class="ws-step-header" onclick="switchView('edit')">
+          <div class="ws-step-num"><span class="ws-num-text">5</span><span class="ws-check-icon">✓</span></div>
+          <span class="ws-step-name">自动剪辑</span>
+          <span class="ws-step-arrow">▾</span>
+        </div>
+        <div class="ws-step-body">
+          <div class="settings">
+            <h2>选择脚本</h2>
+            <div class="form-grid">
+              <div class="form-group full">
+                <label>上传脚本 Excel <span class="hint">（脚本生成导出的 Excel，需含「分段」列）</span></label>
+                <input id="edit-file" type="file" accept=".xlsx" style="display:none" onchange="editUploadScript()">
+                <div class="drop-zone" id="edit-drop" onclick="document.getElementById('edit-file').click()">
+                  <span id="edit-drop-label">点击或拖拽脚本 Excel</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="edit-segments-wrap" style="display:none">
+            <div class="settings">
+              <h2>上传素材</h2>
+              <p class="hint" style="margin:0 0 12px">每个环节上传对应的视频素材片段</p>
+              <div id="edit-segments-list"></div>
+            </div>
+
+            <div class="settings">
+              <h2>生成配置</h2>
+              <div class="form-grid">
+                <div class="form-group">
+                  <label>TTS 声音</label>
+                  <select id="edit-voice">
+                    <option value="zh-CN-XiaoxiaoNeural">晓晓（女声，推荐）</option>
+                    <option value="zh-CN-XiaoyiNeural">晓伊（女声）</option>
+                    <option value="zh-CN-YunjianNeural">云健（男声）</option>
+                    <option value="zh-CN-YunxiNeural">云希（男声）</option>
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label>画布尺寸</label>
+                  <select id="edit-canvas">
+                    <option value="1080x1920">竖屏 1080x1920（推荐）</option>
+                    <option value="1920x1080">横屏 1920x1080</option>
+                    <option value="1080x1080">方形 1080x1080</option>
+                  </select>
+                </div>
+                <div class="form-group full">
+                  <label>capcut-mate 服务地址 <span class="hint">（Docker 部署后填入地址）</span></label>
+                  <input id="edit-capcut-url" type="text" placeholder="http://localhost:30000">
+                </div>
+              </div>
+            </div>
+
+            <div class="actions">
+              <button id="btn-edit-start" onclick="startAutoEdit()">生成剪映草稿</button>
+              <button id="btn-edit-stop" onclick="stopAutoEdit()" style="display:none">停止</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div><!-- /ws-left -->
+
+    <!-- ─── 右栏：结果与过程 ─── -->
+    <div class="ws-right" id="ws-right">
+
+      <!-- Extract 结果 -->
+      <div id="result-extract" class="ws-result">
+        <div class="progress-wrap">
+          <div class="progress-bar-bg"><div class="progress-bar" id="prog-bar"></div></div>
+          <div class="progress-text" id="prog-text">等待开始</div>
+        </div>
+        <div class="log-box" id="log-box"></div>
+        <div class="result-header">
+          <h2>识别结果</h2>
+          <span class="result-count" id="result-count">0 条</span>
+        </div>
+        <div class="table-wrap">
+          <table id="result-table">
+            <thead>
+              <tr><th>封面</th><th>曝光</th><th>时间</th><th>类目</th><th>抖音链接</th><th>文案</th><th>操作</th></tr>
+            </thead>
+            <tbody id="result-body">
+              <tr><td colspan="7" class="empty">暂无数据，点击"开始提取"</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="pipe-next" id="next-extract" style="display:none">
+          <button class="pipe-next-btn" onclick="pipelineNext('analyze')">继续下一步：文案分析 →</button>
+          <button class="pipe-next-btn secondary" onclick="pipelineNext('structure')">跳到结构化 →</button>
+        </div>
+      </div>
+
+      <!-- Analyze 结果 -->
+      <div id="result-analyze" class="ws-result" style="display:none">
+        <div class="progress-text" id="ana-status" style="margin:0 0 12px">选择一个「文案提取结果」Excel，点击开始分析</div>
+        <div class="ana-tables">
+          <div class="result-header"><h2>精确高频句</h2><span class="result-count" id="sent-count">—</span></div>
+          <div class="table-wrap">
+            <table><thead><tr><th style="width:70px">出现视频</th><th style="width:100px">曝光总和</th><th style="width:90px">曝光ARPU</th><th style="width:55px">占比</th><th>高频句</th></tr></thead>
+              <tbody id="sent-body"><tr><td colspan="5" class="empty">暂无数据</td></tr></tbody>
+            </table>
+          </div>
+          <div class="result-header" style="margin-top:18px"><h2>高频短语（话术片段）</h2><span class="result-count" id="phrase-count">—</span></div>
+          <div class="table-wrap">
+            <table><thead><tr><th style="width:70px">出现视频</th><th style="width:100px">曝光总和</th><th style="width:90px">曝光ARPU</th><th style="width:50px">字数</th><th>话术片段</th></tr></thead>
+              <tbody id="phrase-body"><tr><td colspan="5" class="empty">暂无数据</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+        <div id="ai-section" style="display:none">
+          <div class="result-header" style="margin-top:22px">
+            <h2>AI 话术总结（DeepSeek）</h2>
+          </div>
+          <div class="actions">
+            <button id="btn-ai" onclick="aiSummary()">让 AI 总结话术套路</button>
+          </div>
+          <div style="display:flex;gap:8px;margin:10px 0">
+            <input id="ai-question" type="text" placeholder="也可以直接追问，例如：护肤类最常用的开场钩子是什么？"
+                   style="flex:1" onkeydown="if(event.key==='Enter')aiAsk()">
+            <button id="btn-ai-ask" onclick="aiAsk()" style="white-space:nowrap">提问</button>
+          </div>
+          <div id="ai-result" class="ai-result"></div>
+        </div>
+        <div class="pipe-next" id="next-analyze" style="display:none">
+          <button class="pipe-next-btn" onclick="pipelineNext('structure')">继续下一步：结构化拆解 →</button>
+        </div>
+      </div>
+
+      <!-- Structure 结果 -->
+      <div id="result-structure" class="ws-result" style="display:none">
+        <div class="progress-wrap">
+          <div class="progress-bar-bg"><div class="progress-bar" id="stru-bar"></div></div>
+          <div class="progress-text" id="stru-text">选择一个「文案提取结果」Excel，点击开始结构化</div>
+        </div>
+        <div class="log-box" id="stru-log"></div>
+        <div class="result-header"><h2>结构化结果</h2><span class="result-count" id="stru-count">0 条</span></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr>
+              <th style="min-width:200px">原文案</th><th>顺序拆解</th><th>钩子</th><th>痛点</th><th>功效</th><th>买点</th><th>促单</th><th>结构序列</th><th>备注</th><th>高频句命中</th>
+            </tr></thead>
+            <tbody id="stru-body"><tr><td colspan="10" class="empty">暂无数据，点击"开始结构化"</td></tr></tbody>
+          </table>
+        </div>
+
+        <div class="result-header" style="margin-top:22px"><h2>提炼通用脚本模板（DeepSeek）</h2></div>
+        <div class="actions">
+          <button id="btn-stru-tpl" onclick="structureTemplate()">从结构化结果提炼可复用模板</button>
+        </div>
+        <div id="stru-tpl-result" class="ai-result"></div>
+
+        <div class="result-header" style="margin-top:22px"><h2>历史结构化 Excel → 训练集 JSONL</h2></div>
+        <div class="settings" style="margin-top:0">
+          <div class="form-group full">
+            <label>结构化结果 Excel <span class="hint">（会同时转换主表结构化样本，以及高频句归类/命中明细样本）</span></label>
+            <input id="train-excel-file" type="file" accept=".xlsx" style="display:none" onchange="uploadResultExcel('train-excel-file','train-excel-path','train-excel-drop','train-excel-drop-label')">
+            <div id="train-excel-drop" class="drop-zone" onclick="document.getElementById('train-excel-file').click()">
+              <span id="train-excel-drop-label">点击或拖拽结构化结果 Excel</span>
+            </div>
+            <input id="train-excel-path" type="hidden">
+          </div>
+        </div>
+        <div class="actions">
+          <button id="btn-train-convert" onclick="convertExcelToJsonl()">转换并下载 JSONL</button>
+          <span id="train-convert-status" class="progress-text" style="margin-left:4px"></span>
+        </div>
+
+        <div class="pipe-next" id="next-structure" style="display:none">
+          <button class="pipe-next-btn" onclick="pipelineNext('script')">继续下一步：脚本生成 →</button>
+        </div>
+      </div>
+
+      <!-- Script 结果 -->
+      <div id="result-script" class="ws-result" style="display:none">
+        <div id="gen-materials" style="margin-bottom:14px"></div>
+        <div id="gen-seq-wrap" style="display:none;margin-bottom:14px">
+          <label>结构序列（勾选用于组合的结构，括号内为该结构在竞品中的出现次数）</label>
+          <div id="gen-seq-list" style="margin-top:8px;display:flex;flex-direction:column;gap:6px"></div>
+        </div>
+        <div class="progress-wrap">
+          <div class="progress-bar-bg"><div class="progress-bar" id="gen-bar"></div></div>
+          <div class="progress-text" id="gen-text">解析素材库、填好产品信息卡后，点「开始生成」</div>
+        </div>
+        <div class="log-box" id="gen-log"></div>
+        <div class="result-header"><h2>生成结果</h2><span class="result-count" id="gen-count-label">0 条</span></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr>
+              <th style="width:44px">序号</th><th style="white-space:nowrap">结构序列</th><th style="min-width:320px">脚本</th><th style="width:50px">字数</th><th style="min-width:200px">素材组合（可溯源）</th><th style="width:60px">操作</th>
+            </tr></thead>
+            <tbody id="gen-body"><tr><td colspan="6" class="empty">暂无数据，点击"开始生成"</td></tr></tbody>
+          </table>
+        </div>
+        <div class="pipe-next" id="next-script" style="display:none">
+          <button class="pipe-next-btn" onclick="pipelineNext('edit')">继续下一步：自动剪辑 →</button>
+        </div>
+      </div>
+
+      <!-- Edit 结果 -->
+      <div id="result-edit" class="ws-result" style="display:none">
+        <div id="edit-script-list-wrap" style="display:none">
+          <div class="settings">
+            <h2>选择一条脚本</h2>
+            <div class="table-wrap">
+              <table>
+                <thead><tr>
+                  <th style="width:44px">序号</th>
+                  <th style="white-space:nowrap">结构序列</th>
+                  <th style="min-width:200px">脚本预览</th>
+                  <th style="width:50px">字数</th>
+                  <th style="width:70px">操作</th>
+                </tr></thead>
+                <tbody id="edit-script-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+        <div class="progress-wrap">
+          <div class="progress-bar-bg"><div class="progress-bar" id="edit-bar"></div></div>
+          <div class="progress-text" id="edit-text">上传完素材后点「生成剪映草稿」</div>
+        </div>
+        <div class="log-box" id="edit-log"></div>
+      </div>
+
+      <!-- 自动续跑倒计时 -->
+      <div class="auto-countdown" id="auto-countdown" style="display:none">
+        <span id="auto-countdown-text"></span>
+        <button class="copy-btn" onclick="cancelAutoContinue()">取消</button>
+      </div>
+
+    </div><!-- /ws-right -->
+
+  </div><!-- /workspace -->
+
+  <!-- ===== 非流水线视图 ===== -->
   <div id="view-tasks" style="display:none">
     <div class="actions">
       <button onclick="loadTasks()">刷新任务列表</button>
@@ -185,9 +572,8 @@
         <tbody id="task-body"><tr><td colspan="8" class="empty">暂无任务</td></tr></tbody>
       </table>
     </div>
-  </div><!-- /view-tasks -->
+  </div>
 
-  <!-- ===== 视图：用户管理 ===== -->
   <div id="view-users" style="display:none">
     <div class="settings">
       <h2>用户表上传</h2>
@@ -209,343 +595,7 @@
         <tbody id="users-body"><tr><td class="empty">暂无数据</td></tr></tbody>
       </table>
     </div>
-  </div><!-- /view-users -->
-
-  <!-- ===== 视图：文案分析 ===== -->
-  <div id="view-analyze" style="display:none">
-    <div class="settings">
-      <h2>分析配置</h2>
-      <div class="form-grid">
-        <div class="form-group full">
-          <label>结果 Excel 路径 <span class="hint">（Shift+右键文件→复制为路径，粘贴进来）</span></label>
-          <input id="ana-path" type="text" placeholder="粘贴结果 Excel 完整路径（带引号也行）" oninput="this.value=this.value.replace(/^\s*[&quot;&#39;]+|[&quot;&#39;]+\s*$/g,'');if(this.value.trim())loadAnaProducts(this.value.trim())">
-        </div>
-        <div class="form-group full">
-          <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-            <input type="checkbox" id="ana-dedup" checked style="width:auto;cursor:pointer;accent-color:var(--primary)">
-            按抖音链接去重（同一视频只算一次，建议勾选）
-          </label>
-        </div>
-        <div class="form-group full" id="ana-product-wrap" style="display:none">
-          <label>按产品筛选（不勾选 = 分析全部）</label>
-          <div id="ana-product-list"></div>
-          <div style="margin-top:8px;display:flex;gap:8px">
-            <button type="button" class="copy-btn" onclick="anaSelectAll(true)">全选</button>
-            <button type="button" class="copy-btn" onclick="anaSelectAll(false)">全不选</button>
-          </div>
-        </div>
-      </div>
-    </div>
-    <div class="actions">
-      <button id="btn-analyze" onclick="runAnalyze()">开始分析</button>
-      <button class="btn-sec" id="btn-ana-download" onclick="downloadAnalysis()">下载分析 Excel</button>
-    </div>
-    <div class="progress-text" id="ana-status" style="margin:8px 0">选择一个「文案提取结果」Excel，点击开始分析</div>
-
-    <div class="ana-tables">
-      <div class="result-header"><h2>精确高频句</h2><span class="result-count" id="sent-count">—</span></div>
-      <div class="table-wrap">
-        <table><thead><tr><th style="width:70px">出现视频</th><th style="width:100px">曝光总和</th><th style="width:90px">曝光ARPU</th><th style="width:55px">占比</th><th>高频句</th></tr></thead>
-          <tbody id="sent-body"><tr><td colspan="5" class="empty">暂无数据</td></tr></tbody>
-        </table>
-      </div>
-      <div class="result-header" style="margin-top:18px"><h2>高频短语（话术片段）</h2><span class="result-count" id="phrase-count">—</span></div>
-      <div class="table-wrap">
-        <table><thead><tr><th style="width:70px">出现视频</th><th style="width:100px">曝光总和</th><th style="width:90px">曝光ARPU</th><th style="width:50px">字数</th><th>话术片段</th></tr></thead>
-          <tbody id="phrase-body"><tr><td colspan="5" class="empty">暂无数据</td></tr></tbody>
-        </table>
-      </div>
-    </div>
-
-    <div id="ai-section" style="display:none">
-      <div class="result-header" style="margin-top:22px">
-        <h2>AI 话术总结（DeepSeek）</h2>
-      </div>
-      <div class="actions">
-        <button id="btn-ai" onclick="aiSummary()">让 AI 总结话术套路</button>
-      </div>
-      <div style="display:flex;gap:8px;margin:10px 0">
-        <input id="ai-question" type="text" placeholder="也可以直接追问，例如：护肤类最常用的开场钩子是什么？"
-               style="flex:1" onkeydown="if(event.key==='Enter')aiAsk()">
-        <button id="btn-ai-ask" onclick="aiAsk()" style="white-space:nowrap">提问</button>
-      </div>
-      <div id="ai-result" class="ai-result"></div>
-    </div>
-  </div><!-- /view-analyze -->
-
-  <!-- ===== 视图：文案结构化 ===== -->
-  <div id="view-structure" style="display:none">
-    <div class="settings">
-      <h2>结构化配置（DeepSeek 逐条拆解）</h2>
-      <div class="form-grid">
-        <div class="form-group full">
-          <label>结果 Excel 路径 <span class="hint">（Shift+右键文件→复制为路径，粘贴进来）</span><span class="upload-btn" onclick="document.getElementById('stru-file').click()">上传提取结果</span></label>
-          <input id="stru-file" type="file" accept=".xlsx" style="display:none" onchange="uploadStructureExcel('stru-file','stru-path','stru-text','已上传提取结果，填写条数后点「开始结构化」')">
-          <input id="stru-path" type="text" placeholder="粘贴结果 Excel 完整路径（带引号也行）" oninput="this.value=this.value.replace(/^\s*[&quot;&#39;]+|[&quot;&#39;]+\s*$/g,'')">
-        </div>
-        <div class="form-group full">
-          <label>高频句 Excel 路径 <span class="hint">（可选；支持文案分析导出的"精确高频句"表）</span><span class="upload-btn" onclick="document.getElementById('stru-hot-file').click()">上传高频句表</span></label>
-          <input id="stru-hot-file" type="file" accept=".xlsx" style="display:none" onchange="uploadStructureExcel('stru-hot-file','stru-hot-path','stru-text','已上传高频句表，结构化时会自动匹配命中')">
-          <input id="stru-hot-path" type="text" placeholder="粘贴高频句 Excel 完整路径；留空则使用本页刚分析出的高频句" oninput="this.value=this.value.replace(/^\s*[&quot;&#39;]+|[&quot;&#39;]+\s*$/g,'')">
-        </div>
-        <div class="form-group full">
-          <label>案例库路径 <span class="hint">（可选；支持训练集 JSONL 或结构化 Excel）</span><span class="upload-btn" onclick="document.getElementById('stru-case-file').click()">上传案例库</span></label>
-          <input id="stru-case-file" type="file" accept=".jsonl,.xlsx,.xlsm" style="display:none" onchange="uploadCaseLibrary()">
-          <input id="stru-case-path" type="text" placeholder="粘贴案例库 JSONL/结构化 Excel 完整路径；留空则不启用案例参考" oninput="this.value=this.value.replace(/^\s*[&quot;&#39;]+|[&quot;&#39;]+\s*$/g,'')">
-        </div>
-        <div class="form-group">
-          <label>处理条数</label>
-          <input id="stru-limit" type="number" placeholder="如 1000" min="1" max="100000">
-        </div>
-        <div class="form-group">
-          <label>DeepSeek 并发数 <span class="hint">(最高 100)</span></label>
-          <input id="stru-conc" type="number" value="20" min="1" max="100">
-        </div>
-        <div class="form-group">
-          <label>每条参考案例数 <span class="hint">(0-5)</span></label>
-          <input id="stru-case-k" type="number" value="3" min="0" max="5">
-        </div>
-        <div class="form-group full">
-          <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-            <input type="checkbox" id="stru-dedup" checked style="width:auto;cursor:pointer;accent-color:var(--primary)">
-            按抖音链接去重（同一视频只算一次，建议勾选）
-          </label>
-        </div>
-      </div>
-    </div>
-    <div class="actions">
-      <button id="btn-stru-start" onclick="startStructure()">开始结构化</button>
-      <button id="btn-stru-stop"  onclick="stopStructure()" style="display:none">停止</button>
-      <button class="btn-sec" onclick="downloadStructure()">下载结构化 Excel</button>
-      <button class="btn-sec" onclick="exportTraining()">导出训练集 JSONL</button>
-    </div>
-    <div class="progress-wrap">
-      <div class="progress-bar-bg"><div class="progress-bar" id="stru-bar"></div></div>
-      <div class="progress-text" id="stru-text">选择一个「文案提取结果」Excel，点击开始结构化</div>
-    </div>
-    <div class="log-box" id="stru-log"></div>
-
-    <div class="result-header"><h2>结构化结果</h2><span class="result-count" id="stru-count">0 条</span></div>
-    <div class="table-wrap">
-      <table>
-        <thead><tr>
-          <th style="min-width:200px">原文案</th><th>顺序拆解</th><th>钩子</th><th>痛点</th><th>功效</th><th>买点</th><th>促单</th><th>结构序列</th><th>备注</th><th>高频句命中</th>
-        </tr></thead>
-        <tbody id="stru-body"><tr><td colspan="10" class="empty">暂无数据，点击"开始结构化"</td></tr></tbody>
-      </table>
-    </div>
-
-    <div class="result-header" style="margin-top:22px"><h2>提炼通用脚本模板（DeepSeek）</h2></div>
-    <div class="actions">
-      <button id="btn-stru-tpl" onclick="structureTemplate()">从结构化结果提炼可复用模板</button>
-    </div>
-    <div id="stru-tpl-result" class="ai-result"></div>
-
-    <div class="result-header" style="margin-top:22px"><h2>历史结构化 Excel → 训练集 JSONL</h2></div>
-    <div class="settings" style="margin-top:0">
-      <div class="form-group full">
-        <label>结构化 Excel 路径 <span class="hint">（会同时转换主表结构化样本，以及高频句归类/命中明细样本）</span></label>
-        <input id="train-excel-path" type="text" placeholder="粘贴已有的结构化结果 Excel 完整路径" oninput="this.value=this.value.replace(/^\s*[&quot;&#39;]+|[&quot;&#39;]+\s*$/g,'')">
-      </div>
-    </div>
-    <div class="actions">
-      <button id="btn-train-convert" onclick="convertExcelToJsonl()">转换并下载 JSONL</button>
-      <span id="train-convert-status" class="progress-text" style="margin-left:4px"></span>
-    </div>
-  </div><!-- /view-structure -->
-
-  <!-- ===== 视图：脚本生成 ===== -->
-  <div id="view-script" style="display:none">
-    <div class="settings">
-      <h2>素材库（来自文案结构化导出的 Excel）</h2>
-      <div class="form-grid">
-        <div class="form-group full">
-          <label>结构化 Excel 路径 <span class="hint">（含钩子/痛点/功效/买点/促单列的结构化结果）</span><span class="upload-btn" onclick="document.getElementById('gen-file').click()">上传结构化结果</span></label>
-          <input id="gen-file" type="file" accept=".xlsx" style="display:none" onchange="uploadStructureExcel('gen-file','gen-path','gen-lib-status','已上传，点「解析素材库」')">
-          <input id="gen-path" type="text" placeholder="粘贴结构化结果 Excel 完整路径（带引号也行）" oninput="this.value=this.value.replace(/^\s*[&quot;&#39;]+|[&quot;&#39;]+\s*$/g,'')">
-        </div>
-      </div>
-      <div class="actions" style="margin:14px 0 0">
-        <button id="btn-gen-parse" onclick="parseScriptMaterials()">解析素材库</button>
-        <span id="gen-lib-status" class="progress-text" style="margin-left:4px">解析后可按字段勾选要参与组合的素材</span>
-      </div>
-      <div id="gen-materials" style="margin-top:14px"></div>
-      <div id="gen-seq-wrap" style="display:none;margin-top:14px">
-        <label>结构序列（勾选用于组合的结构，括号内为该结构在竞品中的出现次数）</label>
-        <div id="gen-seq-list" style="margin-top:8px;display:flex;flex-direction:column;gap:6px"></div>
-      </div>
-    </div>
-
-    <div class="settings">
-      <h2>产品信息卡（生成的脚本只会使用这里的产品事实）</h2>
-      <div class="form-grid">
-        <div class="form-group full" style="flex-direction:row;align-items:center;gap:10px">
-          <label style="white-space:nowrap">已存产品</label>
-          <select id="gen-profile-select" onchange="applyProfile()" style="flex:1"><option value="">— 新建 / 选择已存产品 —</option></select>
-          <button type="button" class="copy-btn" style="padding:8px 14px" onclick="saveProfile()">保存</button>
-          <button type="button" class="copy-btn" style="padding:8px 14px" onclick="deleteProfile()">删除</button>
-        </div>
-        <div class="form-group">
-          <label>产品名称（必填）</label>
-          <input id="gen-p-name" type="text" placeholder="如：XX 美白精华霜">
-        </div>
-        <div class="form-group">
-          <label>品类</label>
-          <input id="gen-p-category" type="text" placeholder="如：面部精华 / 代餐奶昔">
-        </div>
-        <div class="form-group full">
-          <label>核心成分</label>
-          <input id="gen-p-ingredients" type="text" placeholder="如：烟酰胺、玻尿酸、积雪草提取物">
-        </div>
-        <div class="form-group full">
-          <label>可用功效 <span class="hint hint-amber">（脚本只允许出现这里列出的功效，注意合规）</span></label>
-          <textarea id="gen-p-benefits" rows="2" placeholder="如：提亮肤色、补水保湿、改善暗沉（用顿号或逗号分隔）"></textarea>
-        </div>
-        <div class="form-group">
-          <label>适用人群</label>
-          <input id="gen-p-audience" type="text" placeholder="如：熬夜党、25-40岁女性、暗沉肌">
-        </div>
-        <div class="form-group">
-          <label>使用方法 / 场景</label>
-          <input id="gen-p-usage" type="text" placeholder="如：早晚洁面后取2泵涂全脸">
-        </div>
-        <div class="form-group">
-          <label>价格机制 / 优惠</label>
-          <input id="gen-p-offer" type="text" placeholder="如：今天直播间第二件半价，再送小样3支">
-        </div>
-        <div class="form-group">
-          <label>其他卖点</label>
-          <input id="gen-p-selling" type="text" placeholder="如：官旗发货、已售10万+、敏感肌可用">
-        </div>
-        <div class="form-group full">
-          <label>禁用词 <span class="hint hint-red">（绝对不能出现在脚本里的词）</span></label>
-          <input id="gen-p-banned" type="text" placeholder="如：美白、祛斑、治疗、第一、最强（用顿号或逗号分隔）">
-        </div>
-      </div>
-    </div>
-
-    <div class="settings">
-      <h2>生成配置</h2>
-      <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr 1fr">
-        <div class="form-group">
-          <label>生成条数</label>
-          <input id="gen-count" type="number" value="10" min="1" max="100">
-        </div>
-        <div class="form-group">
-          <label>字数下限</label>
-          <input id="gen-wmin" type="number" value="150" min="50" max="1000">
-        </div>
-        <div class="form-group">
-          <label>字数上限</label>
-          <input id="gen-wmax" type="number" value="280" min="80" max="2000">
-        </div>
-        <div class="form-group">
-          <label>并发数 <span class="hint">(最高 20)</span></label>
-          <input id="gen-conc" type="number" value="5" min="1" max="20">
-        </div>
-      </div>
-    </div>
-
-    <div class="actions">
-      <button id="btn-gen-start" onclick="startScriptGen()">开始生成</button>
-      <button id="btn-gen-stop"  onclick="stopScriptGen()" style="display:none">停止</button>
-      <button class="btn-sec" onclick="downloadScriptGen()">下载脚本 Excel</button>
-    </div>
-    <div class="progress-wrap">
-      <div class="progress-bar-bg"><div class="progress-bar" id="gen-bar"></div></div>
-      <div class="progress-text" id="gen-text">解析素材库、填好产品信息卡后，点「开始生成」</div>
-    </div>
-    <div class="log-box" id="gen-log"></div>
-
-    <div class="result-header"><h2>生成结果</h2><span class="result-count" id="gen-count-label">0 条</span></div>
-    <div class="table-wrap">
-      <table>
-        <thead><tr>
-          <th style="width:44px">序号</th><th style="white-space:nowrap">结构序列</th><th style="min-width:320px">脚本</th><th style="width:50px">字数</th><th style="min-width:200px">素材组合（可溯源）</th><th style="width:60px">操作</th>
-        </tr></thead>
-        <tbody id="gen-body"><tr><td colspan="6" class="empty">暂无数据，点击"开始生成"</td></tr></tbody>
-      </table>
-    </div>
-  </div><!-- /view-script -->
-
-  <!-- ===== 视图：自动剪辑 ===== -->
-  <div id="view-edit" style="display:none">
-    <div class="settings">
-      <h2>选择脚本</h2>
-      <div class="form-grid">
-        <div class="form-group full">
-          <label>上传脚本 Excel <span class="hint">（脚本生成导出的 Excel，需含「分段」列）</span></label>
-          <input id="edit-file" type="file" accept=".xlsx" style="display:none" onchange="editUploadScript()">
-          <div class="drop-zone" id="edit-drop" onclick="document.getElementById('edit-file').click()">
-            <span id="edit-drop-label">点击或拖拽脚本 Excel</span>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div id="edit-script-list-wrap" style="display:none">
-      <div class="settings">
-        <h2>选择一条脚本</h2>
-        <div class="table-wrap">
-          <table>
-            <thead><tr>
-              <th style="width:44px">序号</th>
-              <th style="white-space:nowrap">结构序列</th>
-              <th style="min-width:200px">脚本预览</th>
-              <th style="width:50px">字数</th>
-              <th style="width:70px">操作</th>
-            </tr></thead>
-            <tbody id="edit-script-body"></tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-
-    <div id="edit-segments-wrap" style="display:none">
-      <div class="settings">
-        <h2>上传素材</h2>
-        <p class="hint" style="margin:0 0 12px">每个环节上传对应的视频素材片段</p>
-        <div id="edit-segments-list"></div>
-      </div>
-
-      <div class="settings">
-        <h2>生成配置</h2>
-        <div class="form-grid" style="grid-template-columns:1fr 1fr">
-          <div class="form-group">
-            <label>TTS 声音</label>
-            <select id="edit-voice">
-              <option value="zh-CN-XiaoxiaoNeural">晓晓（女声，推荐）</option>
-              <option value="zh-CN-XiaoyiNeural">晓伊（女声）</option>
-              <option value="zh-CN-YunjianNeural">云健（男声）</option>
-              <option value="zh-CN-YunxiNeural">云希（男声）</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label>画布尺寸</label>
-            <select id="edit-canvas">
-              <option value="1080x1920">竖屏 1080x1920（推荐）</option>
-              <option value="1920x1080">横屏 1920x1080</option>
-              <option value="1080x1080">方形 1080x1080</option>
-            </select>
-          </div>
-          <div class="form-group full">
-            <label>capcut-mate 服务地址 <span class="hint">（Docker 部署后填入地址）</span></label>
-            <input id="edit-capcut-url" type="text" placeholder="http://localhost:30000">
-          </div>
-        </div>
-      </div>
-
-      <div class="actions">
-        <button id="btn-edit-start" onclick="startAutoEdit()">生成剪映草稿</button>
-        <button id="btn-edit-stop" onclick="stopAutoEdit()" style="display:none">停止</button>
-      </div>
-      <div class="progress-wrap">
-        <div class="progress-bar-bg"><div class="progress-bar" id="edit-bar"></div></div>
-        <div class="progress-text" id="edit-text">上传完素材后点「生成剪映草稿」</div>
-      </div>
-      <div class="log-box" id="edit-log"></div>
-    </div>
-  </div><!-- /view-edit -->
+  </div>
 
   </div><!-- /main-content -->
 </div><!-- /main-wrap -->

@@ -3,30 +3,136 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>登录 - 视频文案提取</title>
+<title>登录 - AI HUB</title>
 <style>
   *{box-sizing:border-box;margin:0;padding:0}
-  body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#0f1117;color:#e2e8f0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
-  .login{width:100%;max-width:360px;background:#1e2130;border:1px solid #2d3348;border-radius:12px;padding:24px}
-  h1{font-size:20px;margin-bottom:18px}
-  label{font-size:12px;color:#94a3b8;display:block;margin:12px 0 6px}
-  input{width:100%;background:#131620;border:1px solid #2d3348;border-radius:8px;padding:10px 12px;color:#e2e8f0;outline:none}
-  input:focus{border-color:#6366f1}
-  button{width:100%;margin-top:18px;padding:10px;border-radius:8px;border:none;background:#6366f1;color:white;font-weight:600;cursor:pointer}
-  .err{color:#ef4444;font-size:12px;margin-top:10px;min-height:18px}
-  .hint{color:#64748b;font-size:12px;margin-top:14px;line-height:1.6}
+  body{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Display','PingFang SC',sans-serif;background:#FDF8F5;color:#2D2A3E;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;overflow:hidden}
+  #three-bg{position:fixed;inset:0;z-index:0}
+  .login{position:relative;z-index:10;width:100%;max-width:380px;background:rgba(255,255,255,0.6);backdrop-filter:blur(24px) saturate(1.4);-webkit-backdrop-filter:blur(24px) saturate(1.4);border:1px solid rgba(255,255,255,0.5);border-radius:20px;padding:36px 30px 30px;box-shadow:0 20px 60px rgba(179,157,219,0.12),0 2px 8px rgba(0,0,0,0.04);animation:formIn .6s cubic-bezier(.16,1,.3,1) both}
+  @keyframes formIn{from{opacity:0;transform:translateY(24px) scale(.97)}to{opacity:1;transform:none}}
+  .brand{text-align:center;margin-bottom:28px}
+  .brand h1{font-size:28px;font-weight:800;letter-spacing:.06em;background:linear-gradient(135deg,#D4C1EC 0%,#B39DDB 40%,#F5B8C4 100%);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text}
+  .brand p{font-size:13px;color:rgba(45,42,62,.4);margin-top:6px;font-weight:500}
+  label{font-size:12px;color:rgba(45,42,62,.5);display:block;margin:14px 0 6px;font-weight:600;letter-spacing:.02em}
+  input{width:100%;background:rgba(0,0,0,.02);border:1px solid rgba(0,0,0,.07);border-radius:12px;padding:11px 14px;color:#2D2A3E;font-size:14px;outline:none;transition:all .2s cubic-bezier(.16,1,.3,1);font-family:inherit}
+  input:focus{border-color:rgba(179,157,219,.5);box-shadow:0 0 0 3px rgba(179,157,219,.1);background:rgba(255,255,255,.5)}
+  input::placeholder{color:rgba(45,42,62,.22)}
+  button{width:100%;margin-top:22px;padding:12px;border-radius:12px;border:none;background:linear-gradient(135deg,#B39DDB,#D4C1EC);color:white;font-size:14px;font-weight:700;cursor:pointer;transition:all .25s cubic-bezier(.16,1,.3,1);box-shadow:0 4px 16px rgba(179,157,219,.3);letter-spacing:.03em;font-family:inherit}
+  button:hover{transform:translateY(-2px);box-shadow:0 8px 28px rgba(179,157,219,.4);background:linear-gradient(135deg,#9C84C8,#C4ABE6)}
+  button:active{transform:translateY(0);box-shadow:0 2px 8px rgba(179,157,219,.25)}
+  .err{color:#E8918B;font-size:12px;margin-top:10px;min-height:18px;text-align:center}
+  .hint{color:rgba(45,42,62,.28);font-size:11px;margin-top:16px;line-height:1.6;text-align:center}
 </style>
 </head>
 <body>
+  <canvas id="three-bg"></canvas>
   <form class="login" method="post" action="/login">
-    <h1>视频文案提取平台</h1>
+    <div class="brand">
+      <h1>AI HUB</h1>
+      <p>Creative Intelligence Platform</p>
+    </div>
     <label>账号</label>
-    <input name="username" autocomplete="username" autofocus>
+    <input name="username" autocomplete="username" autofocus placeholder="请输入账号">
     <label>密码</label>
-    <input name="password" type="password" autocomplete="current-password">
-    <button type="submit">登录</button>
+    <input name="password" type="password" autocomplete="current-password" placeholder="请输入密码">
+    <button type="submit">登 录</button>
     <div class="err"></div>
-    <div class="hint">默认账号由服务器环境变量 PLATFORM_USERS 配置，例如 admin:密码,user1:密码。</div>
+    <div class="hint">账号由管理员配置</div>
   </form>
+
+  <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+  <script>
+  (function(){
+    const canvas = document.getElementById('three-bg');
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setClearColor(0xFDF8F5, 1);
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.z = 18;
+
+    scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+    const dir1 = new THREE.DirectionalLight(0xfff0f5, 0.6);
+    dir1.position.set(5, 8, 6);
+    scene.add(dir1);
+    const dir2 = new THREE.DirectionalLight(0xf0e6ff, 0.4);
+    dir2.position.set(-6, -4, 4);
+    scene.add(dir2);
+
+    const colors = [0xF5B8C4, 0xB39DDB, 0xA8E6CF, 0xB6D4E8, 0xFCDCBF, 0xD4C1EC, 0xFFE0B2, 0xC5CAE9];
+    const shapes = [];
+
+    for (let i = 0; i < 22; i++) {
+      let geo;
+      const r = Math.random();
+      if (r < 0.3)
+        geo = new THREE.SphereGeometry(0.35 + Math.random() * 0.5, 32, 32);
+      else if (r < 0.55)
+        geo = new THREE.TorusGeometry(0.3 + Math.random() * 0.3, 0.12 + Math.random() * 0.08, 16, 32);
+      else if (r < 0.75)
+        geo = new THREE.IcosahedronGeometry(0.3 + Math.random() * 0.4, 0);
+      else {
+        const s = 0.3 + Math.random() * 0.35;
+        geo = new THREE.BoxGeometry(s, s, s);
+      }
+
+      const mat = new THREE.MeshPhysicalMaterial({
+        color: colors[i % colors.length],
+        roughness: 0.35,
+        metalness: 0.05,
+        transparent: true,
+        opacity: 0.7 + Math.random() * 0.2,
+        clearcoat: 0.3,
+        clearcoatRoughness: 0.4,
+      });
+
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(
+        (Math.random() - 0.5) * 22,
+        (Math.random() - 0.5) * 16,
+        (Math.random() - 0.5) * 10 - 3
+      );
+      mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+      mesh.userData = {
+        seed: Math.random() * 100,
+        rx: (Math.random() - 0.5) * 0.004,
+        ry: (Math.random() - 0.5) * 0.004,
+        amp: 0.003 + Math.random() * 0.005,
+        freq: 0.0004 + Math.random() * 0.0006,
+      };
+      scene.add(mesh);
+      shapes.push(mesh);
+    }
+
+    let mx = 0, my = 0;
+    document.addEventListener('mousemove', e => {
+      mx = (e.clientX / window.innerWidth - 0.5) * 2;
+      my = (e.clientY / window.innerHeight - 0.5) * 2;
+    });
+
+    (function loop(t) {
+      requestAnimationFrame(loop);
+      shapes.forEach(m => {
+        const u = m.userData;
+        m.rotation.x += u.rx;
+        m.rotation.y += u.ry;
+        m.position.y += Math.sin(t * u.freq + u.seed) * u.amp;
+        m.position.x += Math.cos(t * u.freq * 0.7 + u.seed) * u.amp * 0.5;
+      });
+      camera.position.x += (mx * 1.5 - camera.position.x) * 0.02;
+      camera.position.y += (-my * 1.0 - camera.position.y) * 0.02;
+      camera.lookAt(0, 0, 0);
+      renderer.render(scene, camera);
+    })(0);
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  })();
+  </script>
 </body>
 </html>

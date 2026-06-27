@@ -1,4 +1,4 @@
-# 视频文案提取 macOS 部署说明
+# AI HUB macOS 部署说明
 
 Windows 用 `启动.ps1`，macOS 用 `start.sh`，Python 代码完全通用。
 
@@ -12,7 +12,7 @@ Windows 用 `启动.ps1`，macOS 用 `start.sh`，Python 代码完全通用。
 brew install python ffmpeg
 
 # 3) 进项目目录，装 Python 依赖
-cd "视频文案提取所在路径"
+cd "ai-hub 所在路径"
 pip3 install -r requirements.txt
 ```
 
@@ -46,7 +46,7 @@ export DEEPSEEK_PROXY="http://127.0.0.1:26001" # 需要代理时
 export APP_HOST="0.0.0.0"                      # 给局域网其他人用
 export APP_PORT="5678"
 export APP_SECRET="换成一串随机字符"
-export DOUYIN_COOKIE_PATH="/Users/你/视频文案提取/cookies.txt"
+export DOUYIN_COOKIE_PATH="/Users/你/ai-hub/cookies.txt"
 ```
 
 临时不想产生 DeepSeek 费用：

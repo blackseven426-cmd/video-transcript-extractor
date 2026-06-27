@@ -1,4 +1,4 @@
-﻿# Video transcript platform - PowerShell launcher
+﻿# AI HUB - PowerShell launcher
 $AppDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $AppDir
 
@@ -38,7 +38,7 @@ Start-Sleep -Seconds 1
 Start-Job -ArgumentList $OpenUrl { param($Url) Start-Sleep 4; Start-Process $Url } | Out-Null
 
 Write-Host "============================================" -ForegroundColor Cyan
-Write-Host "Video transcript platform started: $OpenUrl" -ForegroundColor Green
+Write-Host "AI HUB started: $OpenUrl" -ForegroundColor Green
 if ($env:ENABLE_DEEPSEEK -eq "1") {
     Write-Host "DeepSeek: enabled. DEEPSEEK_API_KEY is required for AI features." -ForegroundColor Green
 } else {

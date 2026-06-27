@@ -1,6 +1,6 @@
-# 视频文案提取
+# AI HUB
 
-本地 Flask 服务，用于批量提取爆款视频文案、生成结构化拆解和参考脚本。多人通过浏览器登录后排队提交任务，结果存为 Excel 可下载。
+本地 Flask 服务，覆盖爆款视频文案提取、结构化拆解、参考脚本生成、自动剪辑等全链路。多人通过浏览器登录后排队提交任务，结果存为 Excel 可下载。
 
 ## 快速开始
 
@@ -9,8 +9,8 @@
 **macOS**
 
 ```bash
-git clone https://github.com/blackseven426-cmd/video-transcript-extractor.git
-cd video-transcript-extractor
+git clone https://github.com/blackseven426-cmd/ai-hub.git
+cd ai-hub
 ./install.sh        # 自动装 Homebrew + python + ffmpeg + 依赖，并生成 .env
 # 编辑 .env 填入 DEEPSEEK_API_KEY、YGJ_TOKEN
 # 如需 Python 3.12 venv（推荐）：
@@ -60,7 +60,7 @@ app_old.py          老版单文件（保留参考）
 
 routes/             HTTP 路由（按域拆分）
   auth_routes.py        登录 / 注销
-  extract_routes.py     文案提取任务（上传 + 进度 + 下载）
+  extract_routes.py     提取任务（上传 + 进度 + 下载）
   analyze_routes.py     分析接口
   structure_routes.py   结构化拆解
   script_routes.py      参考脚本生成（默认 deepseek-v4-pro）

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Video transcript platform - macOS / Linux launcher
+# AI HUB - macOS / Linux launcher
 # 对应 Windows 的 启动.ps1
 set -e
 
@@ -50,7 +50,7 @@ fi
 ) &
 
 echo "============================================"
-echo "视频文案提取已启动: ${OPEN_URL}"
+echo "AI HUB 已启动: ${OPEN_URL}"
 if [ "${ENABLE_DEEPSEEK}" = "1" ]; then
     echo "DeepSeek: 已启用（AI 功能需要 DEEPSEEK_API_KEY）"
 else
