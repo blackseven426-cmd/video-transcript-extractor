@@ -196,7 +196,16 @@ input[type=date] { color-scheme: light; cursor: pointer; }
 input[type=date]::-webkit-calendar-picker-indicator { opacity: .5; cursor: pointer; }
 
 /* ══════ Buttons ══════ */
-.actions { display: flex; gap: 10px; margin-bottom: 18px; flex-wrap: wrap; }
+.actions { display: flex; gap: 10px; margin-bottom: 18px; flex-wrap: wrap; align-items: center; }
+#btn-download-wrap { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.btn-dl-single {
+  padding: 5px 12px !important;
+  font-size: 12px !important;
+  background: var(--bg-surface) !important;
+  color: var(--primary) !important;
+  border: 1px solid var(--primary) !important;
+}
+.btn-dl-single:hover { background: var(--primary-bg) !important; }
 button {
   padding: 9px 20px;
   border-radius: var(--radius-sm);
@@ -939,6 +948,7 @@ a.douyin-link:hover { text-decoration: underline; }
   color: var(--text-3);
   font-weight: 500;
 }
+.artifact-chip-dl,
 .artifact-chip-del {
   background: none;
   border: none;
@@ -950,6 +960,10 @@ a.douyin-link:hover { text-decoration: underline; }
   border-radius: 4px;
   transition: all 0.12s;
   flex-shrink: 0;
+}
+.artifact-chip-dl:hover {
+  color: var(--primary);
+  background: var(--primary-bg);
 }
 .artifact-chip-del:hover {
   color: var(--error);

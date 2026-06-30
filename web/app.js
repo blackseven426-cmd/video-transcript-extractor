@@ -1073,7 +1073,7 @@ function startJob() {
   document.getElementById('btn-pause').style.display = 'inline-block';
   document.getElementById('btn-pause').textContent = '⏸ 暂停';
   paused = false;
-  document.getElementById('btn-download').style.display = 'none';
+  document.getElementById('btn-download-wrap').style.display = 'none';
   resultCount = 0;
   total = 0;
   updateCount();
@@ -1118,14 +1118,27 @@ function connectStream() {
       document.getElementById('btn-start').disabled = false;
       document.getElementById('btn-stop').style.display = 'none';
       document.getElementById('btn-pause').style.display = 'none';
-      if (resultCount > 0) {
-        document.getElementById('btn-download').style.display = 'inline-block';
-      }
       document.getElementById('prog-text').textContent = `完成！共 ${resultCount} 条`;
       loadTasks();
       fetch('/status/' + jobId).then(r => r.json()).then(d => {
-        if (d.out_path) pipelineMarkDone('extract', d.out_path);
-      }).catch(() => {});
+        const paths = d.out_paths && d.out_paths.length ? d.out_paths : (d.out_path ? [d.out_path] : []);
+        paths.forEach(p => addArtifact('extract', p));
+        if (paths.length) pipelineMarkDone('extract', paths[0]);
+        if (paths.length || resultCount > 0) {
+          document.getElementById('btn-download-wrap').style.display = '';
+          const listEl = document.getElementById('btn-download-list');
+          if (paths.length > 1) {
+            listEl.innerHTML = paths.map(p => {
+              const name = p.split(/[/\\]/).pop();
+              return `<button class="btn-dl-single" onclick="window.open('/download_artifact?path='+encodeURIComponent('${p.replace(/'/g, "\\'")}'),'_blank')">${escHtml(name)}</button>`;
+            }).join('');
+          } else {
+            listEl.innerHTML = '';
+          }
+        }
+      }).catch(() => {
+        if (resultCount > 0) document.getElementById('btn-download-wrap').style.display = '';
+      });
     }
   };
 }
@@ -1237,7 +1250,7 @@ function clearLiveViewOnly() {
   document.getElementById('prog-text').textContent = '等待开始';
   document.getElementById('btn-start').disabled = false;
   document.getElementById('btn-stop').style.display = 'none';
-  document.getElementById('btn-download').style.display = 'none';
+  document.getElementById('btn-download-wrap').style.display = 'none';
   updateCount();
 }
 
@@ -1570,6 +1583,13 @@ function addArtifact(step, path, fileName) {
   renderArtifacts();
 }
 
+function downloadArtifact(idx) {
+  const list = loadArtifacts();
+  const a = list[idx];
+  if (!a) return;
+  window.open('/download_artifact?path=' + encodeURIComponent(a.path), '_blank');
+}
+
 function removeArtifact(idx) {
   const list = loadArtifacts();
   list.splice(idx, 1);
@@ -1607,6 +1627,7 @@ function renderArtifacts() {
         <span class="artifact-chip-name">${escHtml(a.name)}</span>
         <span class="artifact-chip-step">${STEP_LABELS[a.step] || a.step}</span>
       </div>
+      <button class="artifact-chip-dl" onclick="event.stopPropagation();downloadArtifact(${i})" title="下载">⬇</button>
       <button class="artifact-chip-del" onclick="event.stopPropagation();removeArtifact(${i})" title="删除">×</button>
     </div>`
   ).join('');

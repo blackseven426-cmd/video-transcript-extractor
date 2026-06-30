@@ -135,7 +135,10 @@
             <button id="btn-start" onclick="startJob()">开始提取</button>
             <button id="btn-pause" onclick="togglePause()" style="display:none">暂停</button>
             <button id="btn-stop" onclick="stopJob()">停止</button>
-            <button id="btn-download" onclick="downloadExcel()">下载 Excel</button>
+            <span id="btn-download-wrap" style="display:none">
+              <button onclick="downloadExcel()">下载全部</button>
+              <span id="btn-download-list"></span>
+            </span>
             <button id="btn-clear" onclick="clearSession()">清除记录</button>
           </div>
         </div>

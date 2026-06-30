@@ -7,7 +7,7 @@ import threading
 
 from flask import Blueprint, request, session, jsonify, Response, send_file, send_from_directory
 
-from config import JOBS_DIR, DEEPSEEK_KEY
+from config import JOBS_DIR, UPLOAD_DIR, DEEPSEEK_KEY
 from db import db_conn, get_task, update_task
 from auth import user_can_access
 from task_queue import _jobs, _task_queue
@@ -134,6 +134,7 @@ def status(job_id):
             "status": task.get("status", "unknown"),
             "results": [],
             "out_path": task.get("out_path", ""),
+            "out_paths": [],
             "total": task.get("total", 0),
             "done": task.get("done", 0),
             "paused": False,
@@ -142,6 +143,7 @@ def status(job_id):
         "status":   job["status"],
         "results":  job["results"],
         "out_path": job.get("out_path", "") or task.get("out_path", ""),
+        "out_paths": job.get("out_paths", []),
         "total":    len(job["results"]),
         "done":     len(job["results"]),
         "paused":   job.get("paused", False),
@@ -221,6 +223,19 @@ def tasks():
     with db_conn() as conn:
         rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
     return jsonify({"tasks": rows})
+
+
+@extract_bp.route("/download_artifact")
+def download_artifact():
+    from config import BASE_DIR
+    p = _clean_path(request.args.get("path", ""))
+    if not p or not os.path.isfile(p):
+        return "file not found", 404
+    real = os.path.realpath(p)
+    allowed = [os.path.realpath(d) for d in (JOBS_DIR, UPLOAD_DIR, BASE_DIR)]
+    if not any(real.startswith(a + os.sep) or real == a for a in allowed):
+        return "forbidden", 403
+    return send_file(real, as_attachment=True, download_name=os.path.basename(real))
 
 
 @extract_bp.route("/app_config")
