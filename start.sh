@@ -6,16 +6,17 @@ set -e
 # 切到脚本所在目录
 cd "$(dirname "$0")"
 
-PORT="${APP_PORT:-5678}"
-HOST_NAME="${APP_HOST:-127.0.0.1}"
-OPEN_URL="http://localhost:${PORT}"
-
 # 读取 .env（密钥放这里，已被 .gitignore 忽略）
 if [ -f .env ]; then
     set -a
     . ./.env
     set +a
 fi
+
+export APP_HOST="${APP_HOST:-0.0.0.0}"
+PORT="${APP_PORT:-5678}"
+HOST_NAME="${APP_HOST}"
+OPEN_URL="http://localhost:${PORT}"
 
 # 非密钥的默认值
 export ENABLE_DEEPSEEK="${ENABLE_DEEPSEEK:-1}"
