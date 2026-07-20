@@ -12,7 +12,7 @@ AI HUB 是一套面向短视频带货团队的本地 Web 工具，覆盖视频�
 | 2. 文案分析 | 统计高频整句和高频话术片段，可按抖音链接去重、按产品筛选 | `jieba`；AI 总结需要 DeepSeek | 分析 Excel、页面分析结果 |
 | 3. 文案结构化 | 拆解钩子、痛点、功效、买点、促单和结构序列；可引用案例库 | DeepSeek | 结构化 Excel、训练集 JSONL |
 | 4. 脚本生成 | 根据结构化素材和产品信息卡生成多条参考脚本 | DeepSeek | 脚本 Excel |
-| 独立混剪工作台 | 按结构段排列组合视频素材和 BGM，先生成低清预览，再批量输出选中的高清成片 | ffmpeg、ffprobe | MP4 预览、MP4 成片 |
+| 独立混剪工作台 | 按结构段排列组合视频素材和 BGM，先生成低清预览，再批量输出选中的高清成片 | ffmpeg、ffprobe | MP4 预览、MP4 成片、批次 ZIP |
 
 辅助能力包括多人登录、管理员上传用户表、提取任务队列、任务历史、结果下载、产品信息卡、抖音 Cookie 导入，以及混剪预览的打标、筛选和差异度排序。
 
@@ -322,6 +322,19 @@ Sheet 名会作为“产品”名称。多 Sheet 文件可以在页面中选择�
 
 混剪渲染当前使用 FFmpeg 的 `libx264` 编码，因此主要消耗 CPU；素材分辨率、总时长、镜头数量、输出分辨率、FPS、并行任务和磁盘读写速度都会影响生成时间。
 
+### 4. 我的任务与产物中心
+
+点击“生成选中高清成片”时，系统会按高清批次在“我的任务”中创建一条“混剪成片”任务。任务依次显示排队中、处理中、打包中和已完成状态，并以 `已完成数/总数` 展示进度。
+
+所有选中的高清 MP4 处理结束后，系统会在该批次目录中自动生成一个 ZIP。任务完成后：
+
+- 在“我的任务”中点击“下载 ZIP”，直接下载整个批次；
+- 同一个 ZIP 会自动出现在“产物中心”，换页面或刷新后仍可查看；
+- 产物中心支持下载或删除 ZIP；删除 ZIP 不会删除项目中已经生成的单条高清 MP4；
+- 混剪工作台仍保留单条高清 MP4 的预览与下载入口。
+
+ZIP 使用封装方式集中交付多个 MP4。视频文件本身已经压缩，因此打包后体积通常不会明显变小。旧版本已经完成的高清批次不会自动补建任务或 ZIP，新逻辑只作用于升级后新提交的高清批次。
+
 ## 环境变量
 
 `.env` 会被 macOS/Linux 启动脚本和 Windows PowerShell 启动脚本读取，并已被 `.gitignore` 忽略。
@@ -358,12 +371,13 @@ Sheet 名会作为“产品”名称。多 Sheet 文件可以在页面中选择�
 
 - `platform.db` 保存任务元数据，不保存实时进度队列。
 - 提取结果和中间产物保存在 `data/jobs/`；网页上传文件和部分分析结果保存在 `uploads/`。
-- 混剪项目配置和计划记录保存在 `platform.db`，原素材与音轨保存在 `data/remix_media/`，预览和成片保存在 `data/remix_outputs/`。
+- 混剪项目配置、计划、渲染批次和高清任务记录保存在 `platform.db`，原素材与音轨保存在 `data/remix_media/`，预览、单条高清成片和批次 ZIP 保存在 `data/remix_outputs/`。
 - F2 可能生成 `douyin_users.db`、`douyin_videos.db` 和 `logs/` 下的下载日志。
 - `data/product_profiles.json` 保存产品信息卡。
 - 抖音 Cookie、账号文件、数据库、日志和任务产物均可能包含敏感或大体积数据，已通过 `.gitignore` 排除。
-- 服务重启时，数据库中处于排队、运行或停止中的任务会被标记为错误；已生成文件仍保留在磁盘上。
+- 服务重启时，数据库中处于排队、运行、打包或停止中的任务会被标记为错误；已生成文件仍保留在磁盘上。
 - “我的任务”默认显示最近 100 条。普通用户只能看到自己的任务，管理员可以看到全部任务。
+- 一个高清生成批次对应一条“混剪成片”任务和一个 ZIP，任务下载与产物中心共用同一个 ZIP 文件，不重复占用磁盘。
 - 提取任务使用单队列串行调度；结构化、脚本生成和混剪渲染使用后台线程。单个混剪项目同一时间只允许一个渲染批次运行。
 
 建议定期备份 `platform.db`、`platform_users.json` 和 `data/product_profiles.json`，并根据磁盘空间清理 `data/jobs/`、`data/remix_media/`、`data/remix_outputs/`、`uploads/` 和 `logs/`。优先通过混剪工作台删除素材，以免数据库仍引用已手动删除的文件。
@@ -385,7 +399,7 @@ routes/
   analyze_routes.py          文案分析和 AI 总结
   structure_routes.py        结构化、模板和训练集导出
   script_routes.py           素材解析、产品信息卡和脚本生成
-  remix_routes.py            混剪项目、素材、组合计划、打标和渲染
+  remix_routes.py            混剪项目、素材、组合计划、打标、渲染任务和产物接口
   edit_routes.py             历史自动剪辑兼容接口
   upload_routes.py           Excel/案例库上传与统计
   cookie_routes.py           抖音 Cookie 文件和扩展接收
@@ -401,7 +415,7 @@ services/
   case_library.py            JSONL/Excel 案例库
   script_gen.py              素材组合和脚本生成
   remix/planner.py           视频与 BGM 唯一组合规划、差异度评分
-  remix/renderer.py          FFmpeg 低清预览和高清成片渲染
+  remix/renderer.py          FFmpeg 预览/高清渲染与高清批次 ZIP 打包
   remix/media_probe.py       视频和音频元数据探测
   tts_edge.py                历史 Edge TTS 封装
   auto_edit.py               历史剪映草稿编排
@@ -483,6 +497,14 @@ ffprobe -version
 
 当前渲染使用 CPU 进行 H.264 编码。可以先减少预生成数量和智能混剪镜头数完成筛选，再只对满意组合生成高清成片。部署机器的 CPU 性能、素材时长与分辨率、目标分辨率、磁盘速度都会影响耗时。
 
+### 高清成片和 ZIP 在哪里
+
+- 单条高清 MP4：混剪工作台对应组合卡片中的“下载高清成片”；
+- 批量 ZIP：“我的任务”中的“下载 ZIP”，或“产物中心”的 ZIP 卡片；
+- 服务器文件：`REMIX_OUTPUT_DIR/<用户>/<项目ID>/<批次ID>/`。
+
+产物中心删除操作只删除 ZIP，单条 MP4 继续保留；删除整个混剪项目时，项目素材、MP4 和 ZIP 会统一清理。
+
 ### 使用历史自动剪辑时无法连接 CapCut Mate
 
 - 确认 CapCut Mate 服务已启动；
@@ -503,7 +525,7 @@ ffprobe -version
 
 ## 测试
 
-混剪组合、接口、打标持久化和 FFmpeg 渲染的聚焦测试：
+混剪组合、接口、打标持久化、FFmpeg 渲染、高清任务同步和 ZIP 产物的聚焦测试：
 
 ```bash
 python3 -m unittest tests.test_remix -v

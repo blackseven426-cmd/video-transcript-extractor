@@ -3,6 +3,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 import db
@@ -10,7 +11,7 @@ import routes.remix_routes as remix_routes
 from app import app
 from services.remix.planner import build_plan, calculate_capacity, score_video_differences
 from services.remix.media_probe import probe_media
-from services.remix.renderer import render_item
+from services.remix.renderer import render_item, run_render_batch
 
 
 def sample_spec():
@@ -304,6 +305,86 @@ class RemixApiTests(unittest.TestCase):
         with db.db_conn() as connection:
             count = connection.execute("SELECT COUNT(*) FROM mix_media WHERE id=?", (asset["id"],)).fetchone()[0]
         self.assertEqual(count, 0)
+
+    def test_final_batch_creates_task_zip_and_server_artifact(self):
+        project = self.create_project()
+        spec = project["spec"]
+        spec.update(sample_spec())
+        self.client.put(
+            f"/api/remix/projects/{project['id']}",
+            json={"name": project["name"], "spec": spec},
+        )
+        plan_response = self.client.post(
+            f"/api/remix/projects/{project['id']}/plan",
+            json={"target_count": 2, "seed": 42},
+        )
+        plan = plan_response.get_json()
+        signatures = [item["signature"] for item in plan["items"]]
+        with patch("routes.remix_routes.threading.Thread") as thread:
+            response = self.client.post(
+                f"/api/remix/projects/{project['id']}/plans/{plan['plan_id']}/render",
+                json={"kind": "final", "signatures": signatures},
+            )
+        self.assertEqual(response.status_code, 202)
+        thread.return_value.start.assert_called_once()
+        batch = response.get_json()["batch"]
+
+        with db.db_conn() as connection:
+            task = connection.execute("SELECT * FROM tasks WHERE id=?", (batch["id"],)).fetchone()
+            outputs = connection.execute(
+                "SELECT id,signature FROM mix_outputs WHERE batch_id=? ORDER BY created_at,id",
+                (batch["id"],),
+            ).fetchall()
+        self.assertEqual(task["type"], "remix_final")
+        self.assertEqual(task["status"], "queued")
+        self.assertEqual(task["total"], 2)
+
+        items_by_signature = {item["signature"]: item for item in plan["items"]}
+        output_jobs = [
+            {"output_id": row["id"], "item": items_by_signature[row["signature"]]}
+            for row in outputs
+        ]
+
+        def fake_render(item, current_spec, media, output_path, kind):
+            os.makedirs(os.path.dirname(output_path), exist_ok=True)
+            with open(output_path, "wb") as handle:
+                handle.write(b"fake-mp4")
+            return 1.25
+
+        with patch("services.remix.renderer.render_item", side_effect=fake_render):
+            run_render_batch(batch["id"], spec, output_jobs, {}, task["job_dir"], "final")
+
+        with db.db_conn() as connection:
+            task = connection.execute("SELECT * FROM tasks WHERE id=?", (batch["id"],)).fetchone()
+            mp4_paths = [row["file_path"] for row in connection.execute(
+                "SELECT file_path FROM mix_outputs WHERE batch_id=? ORDER BY created_at,id",
+                (batch["id"],),
+            ).fetchall()]
+        self.assertEqual(task["status"], "done")
+        self.assertEqual(task["done"], 2)
+        self.assertTrue(os.path.isfile(task["out_path"]))
+        with zipfile.ZipFile(task["out_path"]) as archive:
+            self.assertEqual(sorted(archive.namelist()), sorted(os.path.basename(path) for path in mp4_paths))
+
+        tasks_response = self.client.get("/tasks")
+        self.assertTrue(any(item["id"] == batch["id"] for item in tasks_response.get_json()["tasks"]))
+        download_response = self.client.get(f"/download/{batch['id']}")
+        self.assertEqual(download_response.status_code, 200)
+        self.assertEqual(download_response.mimetype, "application/zip")
+        download_response.close()
+
+        artifacts_response = self.client.get("/api/remix/artifacts")
+        artifacts = artifacts_response.get_json()["artifacts"]
+        self.assertEqual([item["id"] for item in artifacts], [batch["id"]])
+        archive_path = task["out_path"]
+        delete_response = self.client.delete(f"/api/remix/artifacts/{batch['id']}")
+        self.assertEqual(delete_response.status_code, 200)
+        self.assertFalse(os.path.exists(archive_path))
+        self.assertTrue(all(os.path.isfile(path) for path in mp4_paths))
+        with db.db_conn() as connection:
+            self.assertIsNone(connection.execute(
+                "SELECT out_path FROM tasks WHERE id=?", (batch["id"],),
+            ).fetchone()["out_path"])
 
 
 class RemixRendererTests(unittest.TestCase):

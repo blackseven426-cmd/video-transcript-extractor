@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import tempfile
 import time
+import zipfile
 
 from db import db_conn
 from services.remix.media_probe import probe_media
@@ -12,6 +14,43 @@ from services.remix.media_probe import probe_media
 
 def _now():
     return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _archive_name(project_name, count):
+    safe_name = re.sub(r'[\\/:*?"<>|]', "_", str(project_name or "混剪项目")).strip()
+    safe_name = safe_name[:60] or "混剪项目"
+    return f"{safe_name}_高清成片_{time.strftime('%Y%m%d_%H%M')}_{count}条.zip"
+
+
+def _build_final_archive(batch_id, output_dir):
+    with db_conn() as connection:
+        batch = connection.execute(
+            "SELECT b.project_id,p.name AS project_name FROM mix_render_batches b "
+            "JOIN mix_projects p ON p.id=b.project_id WHERE b.id=?",
+            (batch_id,),
+        ).fetchone()
+        outputs = connection.execute(
+            "SELECT file_path FROM mix_outputs "
+            "WHERE batch_id=? AND kind='final' AND status='done' ORDER BY created_at,id",
+            (batch_id,),
+        ).fetchall()
+    paths = [row["file_path"] for row in outputs if row["file_path"] and os.path.isfile(row["file_path"])]
+    if not paths:
+        raise RuntimeError("没有可打包的高清成片")
+    archive_path = os.path.join(
+        output_dir,
+        _archive_name(batch["project_name"] if batch else "混剪项目", len(paths)),
+    )
+    temp_path = archive_path + ".tmp"
+    try:
+        with zipfile.ZipFile(temp_path, "w", compression=zipfile.ZIP_STORED) as archive:
+            for path in paths:
+                archive.write(path, arcname=os.path.basename(path))
+        os.replace(temp_path, archive_path)
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+    return archive_path
 
 
 def _run(command):
@@ -262,6 +301,11 @@ def run_render_batch(batch_id, spec, output_jobs, media, output_dir, kind):
             "UPDATE mix_render_batches SET status='running',updated_at=? WHERE id=?",
             (_now(), batch_id),
         )
+        if kind == "final":
+            connection.execute(
+                "UPDATE tasks SET status='running',updated_at=? WHERE id=? AND type='remix_final'",
+                (_now(), batch_id),
+            )
     success = 0
     failed = 0
     for index, job in enumerate(output_jobs, 1):
@@ -296,10 +340,34 @@ def run_render_batch(batch_id, spec, output_jobs, media, output_dir, kind):
                 "UPDATE mix_render_batches SET done=?,updated_at=? WHERE id=?",
                 (index, _now(), batch_id),
             )
+            if kind == "final":
+                connection.execute(
+                    "UPDATE tasks SET done=?,updated_at=? WHERE id=? AND type='remix_final'",
+                    (index, _now(), batch_id),
+                )
     status = "done" if failed == 0 else ("partial" if success else "error")
     error = f"{failed} 条生成失败" if failed else None
+    archive_path = None
+    if kind == "final" and success:
+        with db_conn() as connection:
+            connection.execute(
+                "UPDATE tasks SET status='packing',updated_at=? WHERE id=? AND type='remix_final'",
+                (_now(), batch_id),
+            )
+        try:
+            archive_path = _build_final_archive(batch_id, output_dir)
+        except Exception as exc:
+            status = "error"
+            error = f"成片已生成，但打包失败：{exc}"
     with db_conn() as connection:
         connection.execute(
             "UPDATE mix_render_batches SET status=?,error=?,updated_at=? WHERE id=?",
             (status, error, _now(), batch_id),
         )
+        if kind == "final":
+            task_status = status if status in {"done", "partial"} and archive_path else "error"
+            connection.execute(
+                "UPDATE tasks SET status=?,done=?,out_path=?,error=?,updated_at=? "
+                "WHERE id=? AND type='remix_final'",
+                (task_status, len(output_jobs), archive_path, error, _now(), batch_id),
+            )

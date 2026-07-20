@@ -137,7 +137,7 @@ def init_db():
         )
         conn.execute(
             "UPDATE tasks SET status='error', error='服务重启，运行中任务已中断', updated_at=? "
-            "WHERE status IN ('queued','running','stopping')",
+            "WHERE status IN ('queued','running','packing','stopping')",
             (_now(),),
         )
 

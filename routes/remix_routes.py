@@ -127,6 +127,10 @@ def remix_project(project_id):
         return jsonify({"project": _serialize_project(row)})
     if request.method == "DELETE":
         with db_conn() as conn:
+            batch_ids = [item["id"] for item in conn.execute(
+                "SELECT id FROM mix_render_batches WHERE project_id=? AND user=?",
+                (project_id, session["user"]),
+            ).fetchall()]
             media_paths = [item["stored_path"] for item in conn.execute(
                 "SELECT stored_path FROM mix_media WHERE project_id=? AND user=?",
                 (project_id, session["user"]),
@@ -140,6 +144,12 @@ def remix_project(project_id):
             conn.execute("DELETE FROM mix_plans WHERE project_id=? AND user=?", (project_id, session["user"]))
             conn.execute("DELETE FROM mix_media WHERE project_id=? AND user=?", (project_id, session["user"]))
             conn.execute("DELETE FROM mix_projects WHERE id=? AND user=?", (project_id, session["user"]))
+            if batch_ids:
+                placeholders = ",".join("?" for _ in batch_ids)
+                conn.execute(
+                    f"UPDATE tasks SET out_path=NULL WHERE type='remix_final' AND id IN ({placeholders})",
+                    batch_ids,
+                )
         for path in [*media_paths, *output_paths]:
             if path and os.path.isfile(path):
                 os.remove(path)
@@ -446,6 +456,7 @@ def remix_start_render(project_id, plan_id):
 
     batch_id = uuid.uuid4().hex
     now = _now()
+    output_dir = _output_dir(session["user"], project_id, batch_id)
     output_jobs = []
     with db_conn() as conn:
         conn.execute(
@@ -453,6 +464,24 @@ def remix_start_render(project_id, plan_id):
             "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             (batch_id, project_id, plan_id, session["user"], kind, "queued", len(selected), 0, json.dumps(signatures, ensure_ascii=False), now, now),
         )
+        if kind == "final":
+            conn.execute(
+                "INSERT INTO tasks(id,user,type,title,source_type,status,created_at,updated_at,total,done,job_dir) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    batch_id,
+                    session["user"],
+                    "remix_final",
+                    f"混剪成片｜{project['name']}｜{len(selected)}条",
+                    "混剪工作台",
+                    "queued",
+                    now,
+                    now,
+                    len(selected),
+                    0,
+                    output_dir,
+                ),
+            )
         for item in selected:
             output_id = uuid.uuid4().hex
             conn.execute(
@@ -467,7 +496,6 @@ def remix_start_render(project_id, plan_id):
         ).fetchall()
     media = {row["id"]: dict(row) for row in media_rows}
     spec = json.loads(project["spec_json"])
-    output_dir = _output_dir(session["user"], project_id, batch_id)
     threading.Thread(
         target=run_render_batch,
         args=(batch_id, spec, output_jobs, media, output_dir, kind),
@@ -476,6 +504,61 @@ def remix_start_render(project_id, plan_id):
     with db_conn() as conn:
         batch = conn.execute("SELECT * FROM mix_render_batches WHERE id=?", (batch_id,)).fetchone()
     return jsonify({"batch": _serialize_batch(batch)}), 202
+
+
+@remix_bp.route("/api/remix/artifacts")
+def remix_artifacts():
+    params = () if session.get("user") == "admin" else (session["user"],)
+    user_filter = "" if session.get("user") == "admin" else " AND user=?"
+    with db_conn() as conn:
+        rows = conn.execute(
+            "SELECT id,user,title,status,out_path,created_at,updated_at FROM tasks "
+            "WHERE type='remix_final' AND status IN ('done','partial') AND out_path IS NOT NULL"
+            f"{user_filter} ORDER BY created_at DESC LIMIT 100",
+            params,
+        ).fetchall()
+    artifacts = []
+    for row in rows:
+        item = dict(row)
+        if not item["out_path"] or not os.path.isfile(item["out_path"]):
+            continue
+        artifacts.append({
+            "id": item["id"],
+            "user": item["user"],
+            "title": item["title"],
+            "name": os.path.basename(item["out_path"]),
+            "status": item["status"],
+            "size": os.path.getsize(item["out_path"]),
+            "created_at": item["created_at"],
+            "updated_at": item["updated_at"],
+            "download_url": f"/download/{item['id']}",
+        })
+    return jsonify({"artifacts": artifacts})
+
+
+@remix_bp.route("/api/remix/artifacts/<task_id>", methods=["DELETE"])
+def remix_delete_artifact(task_id):
+    with db_conn() as conn:
+        row = conn.execute(
+            "SELECT id,user,out_path FROM tasks WHERE id=? AND type='remix_final'",
+            (task_id,),
+        ).fetchone()
+    if not row or (row["user"] != session.get("user") and session.get("user") != "admin"):
+        return jsonify({"error": "产物不存在或无权访问"}), 404
+    path = row["out_path"]
+    if path:
+        real_path = os.path.realpath(path)
+        output_root = os.path.realpath(REMIX_OUTPUT_DIR)
+        if not (real_path == output_root or real_path.startswith(output_root + os.sep)):
+            return jsonify({"error": "产物路径无效"}), 400
+        if os.path.isfile(real_path):
+            os.remove(real_path)
+    with db_conn() as conn:
+        conn.execute(
+            "UPDATE tasks SET out_path=NULL,updated_at=? WHERE id=? AND type='remix_final'",
+            (_now(), task_id),
+        )
+    return jsonify({"ok": True})
 
 
 @remix_bp.route("/api/remix/render-batches/<batch_id>")

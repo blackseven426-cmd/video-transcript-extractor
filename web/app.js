@@ -300,26 +300,40 @@ function loadTasks() {
         const done = t.done || 0, total = t.total || 0;
         const progress = total ? `${done}/${total}` : '-';
         const st = escHtml(t.status || '');
-        const canDownload = t.out_path && t.status === 'done';
-        const canOpen = ['queued','running','stopping'].includes(t.status);
+        const canDownload = t.out_path && ['done','partial'].includes(t.status);
+        const canOpen = ['queued','running','packing','stopping'].includes(t.status);
+        const isRemixFinal = t.type === 'remix_final';
         return `<tr>
           <td>${escHtml(t.created_at || '')}</td>
           <td>${escHtml(t.user || '')}</td>
-          <td>${escHtml(t.type || '')}</td>
+          <td>${escHtml(taskTypeText(t.type || ''))}</td>
           <td>${escHtml(t.source_type || '')}</td>
           <td><span class="status-pill status-${st}">${statusText(st)}</span></td>
           <td>${progress}</td>
           <td title="${escHtml(t.title || '')}">${escHtml(t.title || '-')}</td>
           <td>
-            ${canOpen ? `<button class="copy-btn" onclick="resumeTask('${t.id}')">查看进度</button>` : ''}
-            ${canDownload ? `<button class="copy-btn" onclick="location.href='/download/${t.id}'">下载</button>` : ''}
+            ${canOpen ? `<button class="copy-btn" onclick="${isRemixFinal ? `openRemixTask('${t.id}')` : `resumeTask('${t.id}')`}">查看进度</button>` : ''}
+            ${canDownload ? `<button class="copy-btn" onclick="location.href='/download/${t.id}'">${isRemixFinal ? '下载 ZIP' : '下载'}</button>` : ''}
           </td>
         </tr>`;
       }).join('');
     });
 }
 function statusText(s) {
-  return ({queued:'排队中', running:'处理中', stopping:'停止中', done:'已完成', error:'失败'})[s] || s;
+  return ({queued:'排队中', running:'处理中', packing:'打包中', stopping:'停止中', done:'已完成', partial:'部分完成', error:'失败'})[s] || s;
+}
+function taskTypeText(type) {
+  return ({extract:'文案提取', structure:'文案结构化', script_gen:'脚本生成', auto_edit:'自动剪辑', remix_final:'混剪成片'})[type] || type;
+}
+async function openRemixTask(id) {
+  try {
+    const response = await fetch('/api/remix/render-batches/' + encodeURIComponent(id));
+    const data = await response.json();
+    if (!response.ok || !data.batch?.project_id) throw new Error(data.error || '任务不存在');
+    location.href = '/remix/projects/' + encodeURIComponent(data.batch.project_id);
+  } catch (error) {
+    alert('无法打开混剪项目：' + error.message);
+  }
 }
 function resumeTask(id) {
   jobId = id;
@@ -1582,7 +1596,7 @@ function cancelAutoContinue() {
 
 // ── 产物库 ──
 const ARTIFACT_KEY = 'aihub_artifacts';
-const STEP_LABELS = { extract: '文案提取', analyze: '文案分析', structure: '结构化', script: '脚本生成' };
+const STEP_LABELS = { extract: '文案提取', analyze: '文案分析', structure: '结构化', script: '脚本生成', remix_final: '混剪成片' };
 
 function loadArtifacts() {
   try { return JSON.parse(localStorage.getItem(ARTIFACT_KEY)) || []; }
@@ -1657,21 +1671,23 @@ async function loadHomeDashboard() {
   const taskList = document.getElementById('home-task-list');
   if (!taskList) return;
   try {
-    const [taskData, projectData] = await Promise.all([
+    const [taskData, projectData, artifactData] = await Promise.all([
       fetch('/tasks').then(r => r.json()),
       fetch('/api/remix/projects').then(r => r.json()),
+      fetch('/api/remix/artifacts').then(r => r.json()),
     ]);
     const tasks = taskData.tasks || [];
     const projects = projectData.projects || [];
+    const remixArtifacts = artifactData.artifacts || [];
     document.getElementById('metric-tasks').textContent = tasks.length;
     document.getElementById('metric-projects').textContent = projects.length;
-    document.getElementById('metric-artifacts').textContent = loadArtifacts().length;
+    document.getElementById('metric-artifacts').textContent = loadArtifacts().length + remixArtifacts.length;
     document.getElementById('metric-capacity').textContent = projects[0]?.capacity || 0;
     taskList.innerHTML = tasks.length ? tasks.slice(0, 5).map(task => {
       const value = task.total ? Math.min(100, Math.round((task.done || 0) / task.total * 100)) : (task.status === 'done' ? 100 : 0);
       return `<button class="home-task-row" onclick="switchView('tasks');loadTasks()">
-        <span class="task-type-icon">${task.type === 'script_gen' ? '稿' : '任'}</span>
-        <span class="task-main"><strong>${escHtml(task.title || task.type || '未命名任务')}</strong><small>${escHtml(task.type || '')} · ${escHtml(task.created_at || '')}</small></span>
+        <span class="task-type-icon">${task.type === 'script_gen' ? '稿' : task.type === 'remix_final' ? '片' : '任'}</span>
+        <span class="task-main"><strong>${escHtml(task.title || task.type || '未命名任务')}</strong><small>${escHtml(taskTypeText(task.type || ''))} · ${escHtml(task.created_at || '')}</small></span>
         <span class="task-progress"><i><b style="width:${value}%"></b></i><small>${value}%</small></span>
         <span class="status-pill status-${escHtml(task.status || '')}">${statusText(task.status || '')}</span>
       </button>`;
@@ -1681,15 +1697,48 @@ async function loadHomeDashboard() {
   }
 }
 
-function renderArtifactCenter() {
+function formatArtifactSize(bytes) {
+  const value = Number(bytes || 0);
+  if (value < 1024) return value + ' B';
+  if (value < 1024 * 1024) return (value / 1024).toFixed(1) + ' KB';
+  if (value < 1024 * 1024 * 1024) return (value / 1024 / 1024).toFixed(1) + ' MB';
+  return (value / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+}
+
+async function deleteRemixArtifact(id) {
+  if (!confirm('确定删除这个高清成片压缩包？项目中的单条 MP4 会继续保留。')) return;
+  const response = await fetch('/api/remix/artifacts/' + encodeURIComponent(id), { method: 'DELETE' });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) return showToast(data.error || '删除失败', 'error');
+  showToast('压缩包已删除，单条高清成片仍保留', 'success');
+  renderArtifactCenter();
+}
+
+async function renderArtifactCenter() {
   const root = document.getElementById('artifact-center-grid');
   if (!root) return;
-  const list = loadArtifacts();
-  root.innerHTML = list.length ? list.map((artifact, index) => `<article class="artifact-file-card">
+  root.innerHTML = '<div class="empty-state">正在加载产物…</div>';
+  const localArtifacts = loadArtifacts();
+  let remixArtifacts = [];
+  try {
+    const response = await fetch('/api/remix/artifacts');
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || '加载失败');
+    remixArtifacts = data.artifacts || [];
+  } catch (error) {
+    showToast('混剪产物加载失败：' + error.message, 'error');
+  }
+  const localCards = localArtifacts.map((artifact, index) => `<article class="artifact-file-card">
     <div class="file-icon">XLSX</div>
     <div><strong>${escHtml(artifact.name)}</strong><span>${STEP_LABELS[artifact.step] || artifact.step}</span><small>${new Date(artifact.ts).toLocaleString('zh-CN')}</small></div>
     <button class="icon-more" onclick="downloadArtifact(${index})" title="下载">↓</button>
-  </article>`).join('') : '<div class="empty-state">暂无产物。完成文案流程后，生成文件会出现在这里。</div>';
+  </article>`).join('');
+  const remixCards = remixArtifacts.map(artifact => `<article class="artifact-file-card remix-artifact-card">
+    <div class="file-icon zip-icon">ZIP</div>
+    <div><strong title="${escHtml(artifact.name)}">${escHtml(artifact.name)}</strong><span>混剪成片 · ${escHtml(artifact.user || '')}</span><small>${formatArtifactSize(artifact.size)} · ${escHtml(artifact.updated_at || artifact.created_at || '')}</small></div>
+    <div class="artifact-card-actions"><button class="icon-more" onclick="location.href='${artifact.download_url}'" title="下载压缩包">↓</button><button class="icon-more artifact-delete" onclick="deleteRemixArtifact('${artifact.id}')" title="删除压缩包">×</button></div>
+  </article>`).join('');
+  root.innerHTML = remixCards + localCards || '<div class="empty-state">暂无产物。高清混剪完成并打包后，ZIP 会出现在这里。</div>';
 }
 
 function showToast(message, tone = 'info') {
