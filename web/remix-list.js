@@ -42,7 +42,7 @@
       <div class="project-card-body">
         <div class="project-card-title"><div><strong>${escapeHtml(project.name)}</strong><span class="project-status">${status}</span></div><button class="icon-more" onclick="RemixWorkbench.deleteProject('${project.id}','${encodeURIComponent(project.name)}')" title="删除项目">×</button></div>
         <div class="project-stats"><span><b>${project.clip_count || 0}</b>片段</span><span><b>${project.audio_count || 0}</b>音轨</span><span><b>${project.preview_count || 0}</b>预览</span><span><b>${project.output_count || 0}</b>成片</span></div>
-        <div class="project-card-foot"><small>更新于 ${escapeHtml(project.updated_at || '—')}</small><a class="btn-soft" href="/remix/projects/${project.id}" target="_blank" rel="noopener">打开项目 ↗</a></div>
+        <div class="project-card-foot"><small>更新于 ${escapeHtml(project.updated_at || '—')}</small><a class="btn-soft" href="/web/remix-project.html?project_id=${project.id}" target="_blank" rel="noopener">打开项目 ↗</a></div>
       </div>
     </article>`;
   }
@@ -58,7 +58,8 @@
       <form onsubmit="RemixWorkbench.createProject(event)" class="modal-form">
         <label>项目名称<input name="name" required autofocus placeholder="例如：7 月新品五段式混剪"></label>
         <div class="form-two"><label>画布比例<select name="canvas_ratio"><option value="9:16">9:16 竖屏</option><option value="16:9">16:9 横屏</option><option value="1:1">1:1 方形</option></select></label><label>输出分辨率<select name="resolution"><option value="1080x1920">1080 × 1920</option><option value="720x1280">720 × 1280</option><option value="1920x1080">1920 × 1080</option></select></label></div>
-        <label>主音轨类型<select name="audio_type"><option value="voiceover">口播音轨（原声段暂停后续播）</option><option value="bgm">BGM（原声段自动压低）</option></select></label>
+        <input type="hidden" name="audio_type" value="bgm_timeline">
+        <p class="modal-note">项目内可添加多条 BGM，并分别设置从第几个结构播放到第几个结构。</p>
         <label>备注<textarea name="notes" rows="3" placeholder="可选：记录产品、批次或投放目的"></textarea></label>
         <div class="modal-actions"><button type="button" class="btn-ghost" onclick="RemixWorkbench.closeModal()">取消</button><button class="btn-primary" type="submit">创建并打开</button></div>
       </form>`);
@@ -77,7 +78,7 @@
     event.preventDefault();
     try {
       const data = await api('/api/remix/projects', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(Object.fromEntries(new FormData(event.target).entries()))});
-      location.href = `/remix/projects/${data.project.id}`;
+      location.href = `/web/remix-project.html?project_id=${data.project.id}`;
     } catch (error) { showToast(error.message, 'error'); }
   }
 

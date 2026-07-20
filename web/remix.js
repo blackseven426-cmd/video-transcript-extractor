@@ -1,12 +1,14 @@
 (function () {
   const state = {
-    projectId: location.pathname.split('/').filter(Boolean).pop(),
+    projectId: new URLSearchParams(location.search).get('project_id') || location.pathname.split('/').filter(Boolean).pop(),
     project: null,
     activeSlotId: null,
     plan: null,
     previewBatch: null,
     finalBatch: null,
     selected: new Set(),
+    previewSort: 'difference',
+    previewTagFilter: 'all',
     dragSlotId: null,
     clipQuery: '',
     saving: false,
@@ -37,14 +39,39 @@
   function normalizeProject(project) {
     const spec = project.spec;
     spec.slots ||= []; spec.audio_assets ||= [];
-    spec.master_volume ??= 1; spec.main_track_volume ??= 1; spec.original_volume ??= 1; spec.bgm_duck_volume ??= .2;
+    spec.audio_type = spec.audio_type === 'bgm_global' ? 'bgm_global' : 'bgm_timeline';
+    delete spec.master_volume; delete spec.main_track_volume; delete spec.original_volume; delete spec.bgm_duck_volume; delete spec.global_bgm_id;
     spec.target_count ||= 10; spec.seed ||= 2026; spec.dedupe ??= true;
     spec.slots.forEach(slot => {
-      slot.enabled ??= true; slot.required ??= true; slot.sound_mode ||= 'main'; slot.duration_strategy ||= 'auto';
-      slot.main_volume ??= 1; slot.original_volume ??= 1; slot.clip_assets ||= [];
+      slot.enabled ??= true; slot.required ??= true; slot.use_original ??= slot.sound_mode === 'original'; slot.duration_strategy ||= 'auto';
+      slot.edit_mode ||= Number(slot.pick_count || 1) > 1 ? 'smart' : 'single';
+      slot.shot_count = slot.edit_mode === 'smart' ? Math.max(2, Number(slot.shot_count || slot.pick_count || 2)) : 1;
+      delete slot.main_volume; slot.original_volume ??= 1; slot.clip_assets ||= [];
       slot.clip_assets.forEach(clip => { clip.enabled ??= true; clip.volume ??= 1; clip.weight ??= 1; });
     });
-    spec.audio_assets.forEach(audio => { audio.enabled ??= true; audio.volume ??= 1; audio.weight ??= 1; });
+    const slotCount = Math.max(1, spec.slots.length);
+    const needsMigration = spec.audio_assets.length && spec.audio_assets.every(audio => audio.start_slot == null && audio.end_slot == null);
+    spec.audio_assets.forEach((audio, index) => {
+      audio.enabled ??= true; audio.volume ??= 1; audio.weight ??= 1;
+      if (needsMigration) {
+        if (spec.audio_type === 'bgm_global') {
+          audio.start_slot = 1;
+          audio.end_slot = slotCount;
+        } else if (index < slotCount) {
+          if (spec.audio_assets.length <= slotCount) {
+            audio.start_slot = Math.floor(index * slotCount / spec.audio_assets.length) + 1;
+            audio.end_slot = Math.max(audio.start_slot, Math.floor((index + 1) * slotCount / spec.audio_assets.length));
+          } else {
+            audio.start_slot = audio.end_slot = index + 1;
+          }
+        } else {
+          audio.start_slot = audio.end_slot = index % slotCount + 1;
+        }
+      } else {
+        audio.start_slot = Math.min(slotCount, Math.max(1, Number(audio.start_slot || 1)));
+        audio.end_slot = Math.min(slotCount, Math.max(audio.start_slot, Number(audio.end_slot || slotCount)));
+      }
+    });
     return project;
   }
 
@@ -75,16 +102,41 @@
   function calculateCapacity(spec) {
     const slots = spec.slots.filter(slot => slot.enabled !== false);
     if (!slots.length) return 0;
-    let capacity = 1, needsAudio = spec.audio_type === 'bgm';
+    let capacity = 1;
     for (const slot of slots) {
       const count = slot.clip_assets.filter(clip => clip.enabled !== false).length;
       if (!count && slot.required !== false) return 0;
-      capacity *= Math.max(1, count + (slot.required === false ? 1 : 0));
-      needsAudio ||= slot.sound_mode !== 'original';
+      const shotCount = slot.edit_mode === 'smart' ? Math.max(2, Number(slot.shot_count || 2)) : 1;
+      if (shotCount > count) return 0;
+      let choices = 1;
+      for (let index = 0; index < shotCount; index++) choices *= count - index;
+      if (slot.required === false) choices += 1;
+      capacity = Math.min(Number.MAX_SAFE_INTEGER, capacity * choices);
     }
-    const audios = spec.audio_assets.filter(audio => audio.enabled !== false).length;
-    if (needsAudio && !audios) return 0;
-    return capacity * (needsAudio ? audios : 1);
+    const coverage = slots.map(() => 0);
+    const enabledAudio = spec.audio_assets.filter(audio => audio.enabled !== false);
+    const audioGroups = [];
+    let invalidAudioRange = false;
+    if (enabledAudio.length && spec.audio_type === 'bgm_global') {
+      audioGroups.push({start:1,end:slots.length,count:enabledAudio.length});
+    } else if (enabledAudio.length) {
+      const grouped = new Map();
+      enabledAudio.forEach(audio => {
+        const start = Number(audio.start_slot || 1), end = Number(audio.end_slot || slots.length);
+        if (start < 1 || end < start || end > slots.length) { invalidAudioRange = true; return; }
+        const key = `${start}:${end}`;
+        if (!grouped.has(key)) grouped.set(key,{start,end,count:0});
+        grouped.get(key).count += 1;
+      });
+      audioGroups.push(...grouped.values());
+    }
+    if (invalidAudioRange) return 0;
+    audioGroups.forEach(group => {
+      for (let index=group.start-1; index<group.end; index++) if (coverage[index] != null) coverage[index] += 1;
+      capacity = Math.min(Number.MAX_SAFE_INTEGER, capacity * group.count);
+    });
+    if (coverage.some((count, index) => count > 1 || (!slots[index].use_original && count !== 1))) return 0;
+    return capacity;
   }
 
   function render() {
@@ -110,7 +162,7 @@
       </div>
       ${renderPlan()}
       <div class="mix-action-bar editor-action-bar">
-        <div><span>可用唯一组合</span><strong>${capacity.toLocaleString()}</strong><small>${capacity ? '预生成会输出低清成片供筛选' : '请补齐必选片段与主音轨'}</small></div>
+        <div><span>可用唯一组合</span><strong>${capacity.toLocaleString()}</strong><small>${capacity ? '预生成会输出低清成片供筛选' : '请检查镜头数量与 BGM 设置'}</small></div>
         <span class="selection-summary">已选 ${state.selected.size} 条</span>
         <button class="btn-ghost" onclick="RemixWorkbench.save()">保存项目</button>
         <button class="btn-soft" ${capacity && !isRendering() ? '' : 'disabled'} onclick="RemixWorkbench.plan()">预生成低清成片</button>
@@ -120,7 +172,7 @@
 
   function renderSlot(slot, index) {
     return `<article class="structure-card ${slot.id === state.activeSlotId ? 'active' : ''}" draggable="true" ondragstart="RemixWorkbench.dragStart('${slot.id}')" ondragover="event.preventDefault()" ondrop="RemixWorkbench.dropSlot('${slot.id}')" onclick="RemixWorkbench.selectSlot('${slot.id}')">
-      <span class="structure-index">${String(index + 1).padStart(2, '0')}</span><div class="structure-info"><strong>${escapeHtml(slot.name)}</strong><span>${slot.clip_assets.length} 个片段 · ${slot.required === false ? '可选' : '必选'}</span></div><span class="sound-chip ${slot.sound_mode === 'original' ? 'original' : ''}">${slot.sound_mode === 'original' ? '原声' : '主音轨'}</span><button class="icon-more" onclick="event.stopPropagation();RemixWorkbench.removeSlot('${slot.id}')">×</button>
+      <span class="structure-index">${String(index + 1).padStart(2, '0')}</span><div class="structure-info"><strong>${escapeHtml(slot.name)}</strong><span>${slot.clip_assets.length} 个素材 · ${slot.edit_mode === 'smart' ? `智能 ${slot.shot_count} 镜头` : '单镜头'}</span></div><span class="sound-chip ${slot.use_original ? 'original' : ''}">原声：${slot.use_original ? '是' : '否'}</span><button class="icon-more" onclick="event.stopPropagation();RemixWorkbench.removeSlot('${slot.id}')">×</button>
     </article>`;
   }
 
@@ -129,9 +181,10 @@
     return `<div class="mix-panel-head clip-head"><div><p class="eyebrow">PACKAGED CLIPS</p><h3>${escapeHtml(slot.name)} · 素材库</h3></div><div class="clip-head-actions"><label class="compact-search">⌕<input placeholder="搜索素材" value="${escapeHtml(state.clipQuery)}" oninput="RemixWorkbench.searchClips(this.value)"></label><label class="btn-soft file-button">＋ 上传素材<input type="file" multiple accept="video/mp4,video/quicktime,video/webm" onchange="RemixWorkbench.uploadClips(this.files);this.value=''" hidden></label></div></div>
       <div class="slot-config-row editor-slot-config">
         <label>结构名称<input value="${escapeHtml(slot.name)}" onchange="RemixWorkbench.updateSlot('name',this.value)"></label>
-        <label>声音模式<select onchange="RemixWorkbench.updateSlot('sound_mode',this.value)"><option value="main" ${slot.sound_mode !== 'original' ? 'selected' : ''}>使用主音轨</option><option value="original" ${slot.sound_mode === 'original' ? 'selected' : ''}>保留片段原声</option></select></label>
+        <label>剪辑模式<select onchange="RemixWorkbench.updateEditMode(this.value)"><option value="single" ${slot.edit_mode !== 'smart' ? 'selected' : ''}>单镜头</option><option value="smart" ${slot.edit_mode === 'smart' ? 'selected' : ''}>智能混剪</option></select></label>
+        ${slot.edit_mode === 'smart' ? `<label>镜头数量<input type="number" min="2" max="${Math.max(2, slot.clip_assets.filter(clip => clip.enabled !== false).length)}" value="${slot.shot_count}" onchange="RemixWorkbench.updateShotCount(this.value)"></label>` : '<label class="mode-readonly">镜头数量<strong>固定 1 个</strong></label>'}
+        <label>需要原声<select onchange="RemixWorkbench.updateSlot('use_original',this.value==='yes')"><option value="no" ${!slot.use_original ? 'selected' : ''}>否</option><option value="yes" ${slot.use_original ? 'selected' : ''}>是</option></select></label>
         <label>结构类型<select onchange="RemixWorkbench.updateSlot('required',this.value==='required')"><option value="required" ${slot.required !== false ? 'selected' : ''}>必选</option><option value="optional" ${slot.required === false ? 'selected' : ''}>可选</option></select></label>
-        ${volumeField('本段主音轨', slot.main_volume, `RemixWorkbench.updateSlot('main_volume',Number(this.value)/100)`)}
         ${volumeField('本段原声', slot.original_volume, `RemixWorkbench.updateSlot('original_volume',Number(this.value)/100)`)}
       </div>
       <div class="compact-clip-grid">${visible.length ? visible.map(renderClipCard).join('') : renderClipEmpty(slot.clip_assets.length > 0)}</div>`;
@@ -151,21 +204,34 @@
   }
 
   function renderAudioPanel(spec, capacity) {
-    return `<div class="mix-panel-head"><div><p class="eyebrow">MASTER AUDIO</p><h3>独立音轨池</h3></div><label class="btn-soft file-button">＋ 添加音轨<input type="file" multiple accept="audio/*" onchange="RemixWorkbench.uploadAudio(this.files);this.value=''" hidden></label></div>
-      <p class="panel-help">只会从你主动添加并启用的音轨中匹配。每条音轨可以试听、调音量或删除。</p>
-      <div class="editor-audio-list">${spec.audio_assets.length ? spec.audio_assets.map(renderAudioItem).join('') : '<label class="audio-upload-empty file-button"><input type="file" multiple accept="audio/*" onchange="RemixWorkbench.uploadAudio(this.files);this.value=\'\'" hidden><span>♫</span><strong>选择本地音轨</strong><small>支持 MP3、WAV、M4A、AAC、FLAC</small></label>'}</div>
-      <div class="batch-settings editor-batch-settings"><div class="mix-panel-head"><div><p class="eyebrow">MIX & VOLUME</p><h3>批次与全局音量</h3></div></div>
+    const globalMode = spec.audio_type === 'bgm_global';
+    return `<div class="mix-panel-head"><div><p class="eyebrow">MASTER AUDIO</p><h3>${globalMode ? '全局单 BGM' : '多段 BGM 时间线'}</h3></div><label class="btn-soft file-button">＋ 添加音轨<input type="file" multiple accept="audio/*" onchange="RemixWorkbench.uploadAudio(this.files);this.value=''" hidden></label></div>
+      <div class="audio-mode-switch"><button class="${globalMode ? 'active' : ''}" onclick="RemixWorkbench.updateAudioMode('bgm_global')">全局单 BGM</button><button class="${globalMode ? '' : 'active'}" onclick="RemixWorkbench.updateAudioMode('bgm_timeline')">多段时间线</button></div>
+      <p class="panel-help">${globalMode ? '每条成片从已启用的音轨池随机选择 1 条 BGM，循环覆盖全片。' : '起止结构相同的 BGM 自动成为候选组；每条成片从每组随机选择 1 条。不同组的区间不能重叠。'}</p>
+      <div class="editor-audio-list">${spec.audio_assets.length ? spec.audio_assets.map(audio => renderAudioItem(audio, globalMode)).join('') : '<label class="audio-upload-empty file-button"><input type="file" multiple accept="audio/*" onchange="RemixWorkbench.uploadAudio(this.files);this.value=\'\'" hidden><span>♫</span><strong>选择本地音轨</strong><small>支持 MP3、WAV、M4A、AAC、FLAC</small></label>'}</div>
+      <div class="batch-settings editor-batch-settings"><div class="mix-panel-head"><div><p class="eyebrow">GENERATE SETTINGS</p><h3>预生成设置</h3></div></div>
         <div class="batch-number-grid"><label>预览数量<input type="number" min="1" max="100" value="${spec.target_count}" onchange="RemixWorkbench.updateSpec('target_count',Number(this.value))"></label><label>随机种子<input type="number" value="${spec.seed}" onchange="RemixWorkbench.updateSpec('seed',Number(this.value))"></label></div>
-        ${volumeField('总输出', spec.master_volume, `RemixWorkbench.updateSpec('master_volume',Number(this.value)/100)`)}
-        ${volumeField('独立主音轨', spec.main_track_volume, `RemixWorkbench.updateSpec('main_track_volume',Number(this.value)/100)`)}
-        ${volumeField('结构原声', spec.original_volume, `RemixWorkbench.updateSpec('original_volume',Number(this.value)/100)`)}
-        ${spec.audio_type === 'bgm' ? volumeField('原声段 BGM 压低', spec.bgm_duck_volume, `RemixWorkbench.updateSpec('bgm_duck_volume',Number(this.value)/100)`) : ''}
-        <div class="capacity-box"><span>理论组合上限</span><strong>${capacity.toLocaleString()}</strong><small>启用片段组合 × 启用音轨</small></div>
+        <div class="capacity-box"><span>理论组合上限</span><strong>${capacity.toLocaleString()}</strong><small>画面组合 × BGM 候选组合</small></div>
       </div>`;
   }
 
-  function renderAudioItem(audio) {
-    return `<article class="editor-audio-item ${audio.enabled === false ? 'disabled' : ''}"><audio id="audio-${audio.id}" src="${audio.url}" preload="metadata"></audio><button class="audio-play" onclick="RemixWorkbench.toggleAudio('${audio.id}',this)">▶</button><div class="audio-wave"><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="audio-main"><strong title="${escapeHtml(audio.name)}">${escapeHtml(audio.name)}</strong><span>${formatDuration(audio.duration)} · ${formatSize(audio.size)}</span><label><span>音量</span><input type="range" min="0" max="200" value="${Math.round((audio.volume ?? 1) * 100)}" onchange="RemixWorkbench.updateAsset('audio','${audio.id}','volume',Number(this.value)/100)"><b>${Math.round((audio.volume ?? 1) * 100)}%</b></label></div><label class="tiny-switch" title="本批次启用"><input type="checkbox" ${audio.enabled !== false ? 'checked' : ''} onchange="RemixWorkbench.updateAsset('audio','${audio.id}','enabled',this.checked)"><i></i></label><button class="icon-more delete-media" onclick="RemixWorkbench.deleteAsset('audio','${audio.id}','${encodeURIComponent(audio.name)}')" title="删除本地文件">×</button></article>`;
+  function renderAudioItem(audio, globalMode) {
+    const candidates = state.project.spec.audio_assets.filter(item => item.enabled !== false && (
+      globalMode || (Number(item.start_slot || 1) === Number(audio.start_slot || 1) && Number(item.end_slot || state.project.spec.slots.length) === Number(audio.end_slot || state.project.spec.slots.length))
+    )).length;
+    const groupHint = audio.enabled === false ? '未加入候选组合' : globalMode ? `全局候选池 · ${candidates} 条` : `当前区间 · ${candidates} 条候选`;
+    return `<article class="editor-audio-item ${audio.enabled === false ? 'disabled' : ''}">
+      <audio id="audio-${audio.id}" src="${audio.url}" preload="metadata"></audio>
+      <div class="audio-item-top"><button class="audio-play" onclick="RemixWorkbench.toggleAudio('${audio.id}',this)">▶</button><div class="audio-wave"><i></i><i></i><i></i><i></i><i></i><i></i></div><div class="audio-main"><strong title="${escapeHtml(audio.name)}">${escapeHtml(audio.name)}</strong><span>${formatDuration(audio.duration)} · ${formatSize(audio.size)}</span></div><label class="tiny-switch" title="加入 BGM 候选池"><input type="checkbox" ${audio.enabled !== false ? 'checked' : ''} onchange="RemixWorkbench.updateAsset('audio','${audio.id}','enabled',this.checked)"><i></i></label><button class="icon-more delete-media" onclick="RemixWorkbench.deleteAsset('audio','${audio.id}','${encodeURIComponent(audio.name)}')" title="删除本地文件">×</button></div>
+      ${globalMode ? '<div class="global-audio-range">候选范围：整条成片</div>' : `<div class="audio-range-row"><label>从${slotSelect(audio.start_slot, `RemixWorkbench.updateAudioRange('${audio.id}','start_slot',this.value)`)}</label><span>播放至</span><label>${slotSelect(audio.end_slot, `RemixWorkbench.updateAudioRange('${audio.id}','end_slot',this.value)`)}</label></div>`}
+      <div class="audio-group-hint">${groupHint}</div>
+      <label class="audio-volume-row"><span>音量</span><input type="range" min="0" max="200" value="${Math.round((audio.volume ?? 1) * 100)}" onchange="RemixWorkbench.updateAsset('audio','${audio.id}','volume',Number(this.value)/100)"><b>${Math.round((audio.volume ?? 1) * 100)}%</b></label>
+    </article>`;
+  }
+
+  function slotSelect(value, handler) {
+    const options = state.project.spec.slots.map((slot, index) => `<option value="${index + 1}" ${Number(value) === index + 1 ? 'selected' : ''}>结构 ${index + 1} · ${escapeHtml(slot.name)}</option>`).join('');
+    return `<select onchange="${handler}">${options || '<option value="1">尚无结构</option>'}</select>`;
   }
 
   function volumeField(label, value, handler) {
@@ -177,7 +243,9 @@
     if (!state.plan?.items?.length) return '<section class="plan-panel empty-plan"><div><p class="eyebrow">VIDEO PREVIEW</p><h3>低清成片预览</h3><span>点击“预生成低清成片”后，在这里播放并勾选满意的组合。</span></div></section>';
     const previewOutputs = outputMap(state.previewBatch), finalOutputs = outputMap(state.finalBatch);
     const batch = isRendering() ? (state.previewBatch?.status === 'running' || state.previewBatch?.status === 'queued' ? state.previewBatch : state.finalBatch) : null;
-    return `<section class="plan-panel preview-plan-panel"><div class="mix-panel-head"><div><p class="eyebrow">VIDEO PREVIEW</p><h3>低清成片预览</h3></div><span>${state.plan.items.length} 个组合</span></div>${batch ? renderBatchProgress(batch) : ''}<div class="preview-card-grid">${state.plan.items.map(item => renderPreviewCard(item, previewOutputs[item.signature], finalOutputs[item.signature])).join('')}</div></section>`;
+    const filtered = state.plan.items.filter(item => state.previewTagFilter === 'all' || (state.previewTagFilter === 'untagged' ? !item.review_tag : item.review_tag === state.previewTagFilter));
+    const items = [...filtered].sort((left,right) => state.previewSort === 'difference' ? (Number(right.video_difference_score||0)-Number(left.video_difference_score||0) || Number(left.index)-Number(right.index)) : Number(left.index)-Number(right.index));
+    return `<section class="plan-panel preview-plan-panel"><div class="mix-panel-head preview-plan-head"><div><p class="eyebrow">VIDEO PREVIEW</p><h3>低清成片预览</h3></div><div class="preview-review-tools"><label>标签筛选<select onchange="RemixWorkbench.setPreviewTagFilter(this.value)"><option value="all" ${state.previewTagFilter==='all'?'selected':''}>全部标签</option><option value="untagged" ${state.previewTagFilter==='untagged'?'selected':''}>未标记</option><option value="favorite" ${state.previewTagFilter==='favorite'?'selected':''}>优选</option><option value="candidate" ${state.previewTagFilter==='candidate'?'selected':''}>备选</option><option value="reject" ${state.previewTagFilter==='reject'?'selected':''}>淘汰</option></select></label><label>排序<select onchange="RemixWorkbench.setPreviewSort(this.value)"><option value="difference" ${state.previewSort==='difference'?'selected':''}>视频差异度优先</option><option value="original" ${state.previewSort==='original'?'selected':''}>原组合顺序</option></select></label><span>${items.length}/${state.plan.items.length} 个组合</span></div></div>${batch ? renderBatchProgress(batch) : ''}<div class="preview-card-grid">${items.length ? items.map(item => renderPreviewCard(item, previewOutputs[item.signature], finalOutputs[item.signature])).join('') : '<div class="empty-state compact">当前标签下没有成片</div>'}</div></section>`;
   }
 
   function renderPreviewCard(item, preview, finalOutput) {
@@ -186,7 +254,7 @@
     if (preview?.status === 'running' || preview?.status === 'queued') media = '<div class="preview-waiting rendering"><span></span><small>正在生成低清预览…</small></div>';
     if (preview?.status === 'error') media = `<div class="preview-waiting failed"><span>!</span><small>${escapeHtml(preview.error || '生成失败')}</small></div>`;
     if (preview?.status === 'done') media = `<video controls preload="metadata" src="${preview.url}"></video>`;
-    return `<article class="preview-result-card ${checked ? 'selected' : ''}"><div class="preview-video">${media}<label class="preview-select"><input type="checkbox" ${checked ? 'checked' : ''} ${preview?.status === 'done' ? '' : 'disabled'} onchange="RemixWorkbench.toggleSelection('${escapeHtml(item.signature)}',this.checked)"><span>${checked ? '已选中' : '选择'}</span></label></div><div class="preview-result-meta"><div><strong>组合 ${String(item.index).padStart(2,'0')}</strong><span>${escapeHtml(item.audio_name)}</span></div><p>${item.segments.map(segment => `${escapeHtml(segment.slot_name)}：${escapeHtml(segment.clip_name)}`).join('<br>')}</p>${finalOutput?.status === 'done' ? `<a class="final-download" href="${finalOutput.url}" download>下载高清成片 ↓</a>` : finalOutput?.status === 'error' ? '<span class="render-error">高清生成失败</span>' : ''}</div></article>`;
+    return `<article class="preview-result-card ${checked ? 'selected' : ''} ${item.review_tag ? `review-${item.review_tag}` : ''}"><div class="preview-video">${media}<label class="preview-select"><input type="checkbox" ${checked ? 'checked' : ''} ${preview?.status === 'done' ? '' : 'disabled'} onchange="RemixWorkbench.toggleSelection('${escapeHtml(item.signature)}',this.checked)"><span>${checked ? '已选中' : '选择'}</span></label><span class="preview-difference">差异度 ${Number(item.video_difference_score||0).toFixed(1)}%</span></div><div class="preview-result-meta"><div><strong>组合 ${String(item.index).padStart(2,'0')}</strong><span title="${escapeHtml(item.audio_name)}">${escapeHtml(item.audio_name)}</span></div><div class="preview-review-tags"><button class="${item.review_tag==='favorite'?'active':''}" onclick="RemixWorkbench.setReviewTag('${escapeHtml(item.signature)}','favorite')">优选</button><button class="${item.review_tag==='candidate'?'active':''}" onclick="RemixWorkbench.setReviewTag('${escapeHtml(item.signature)}','candidate')">备选</button><button class="${item.review_tag==='reject'?'active':''}" onclick="RemixWorkbench.setReviewTag('${escapeHtml(item.signature)}','reject')">淘汰</button></div><p>${item.segments.map(segment => `${escapeHtml(segment.slot_name)}（${segment.shot_count || 1} 镜头）：${(segment.clips || [{clip_name:segment.clip_name}]).map(clip => escapeHtml(clip.clip_name)).join(' → ')}`).join('<br>')}</p>${finalOutput?.status === 'done' ? `<a class="final-download" href="${finalOutput.url}" download>下载高清成片 ↓</a>` : finalOutput?.status === 'error' ? '<span class="render-error">高清生成失败</span>' : ''}</div></article>`;
   }
 
   function renderBatchProgress(batch) {
@@ -230,26 +298,31 @@
 
   function addSlot() {
     const slots = state.project.spec.slots;
-    const slot = {id:uid('slot'),name:`结构段 ${slots.length+1}`,enabled:true,required:true,pick_count:1,sound_mode:'main',duration_strategy:'auto',main_volume:1,original_volume:1,clip_assets:[]};
+    const slot = {id:uid('slot'),name:`结构段 ${slots.length+1}`,enabled:true,required:true,edit_mode:'single',shot_count:1,use_original:false,duration_strategy:'auto',original_volume:1,clip_assets:[]};
     slots.push(slot); state.activeSlotId = slot.id; clearPlan(); render(); save();
   }
   async function importSlot(file) {
     if (!file) return;
-    try { const raw=JSON.parse(await file.text()); const data=raw.slot||raw; if(!data.name) throw new Error('结构文件缺少 name 字段'); const slot={id:uid('slot'),name:String(data.name),enabled:true,required:data.required!==false,pick_count:1,sound_mode:data.sound_mode==='original'?'original':'main',duration_strategy:data.duration_strategy||'auto',main_volume:Number(data.main_volume??1),original_volume:Number(data.original_volume??1),clip_assets:[]}; state.project.spec.slots.push(slot); state.activeSlotId=slot.id; clearPlan(); render(); await save(); toast('已导入 1 个结构段','success'); } catch(error){toast(`导入失败：${error.message}`,'error');}
+    try { const raw=JSON.parse(await file.text()); const data=raw.slot||raw; if(!data.name) throw new Error('结构文件缺少 name 字段'); const mode=data.edit_mode==='smart'?'smart':'single'; const slot={id:uid('slot'),name:String(data.name),enabled:true,required:data.required!==false,edit_mode:mode,shot_count:mode==='smart'?Math.max(2,Number(data.shot_count||2)):1,use_original:data.use_original??data.sound_mode==='original',duration_strategy:data.duration_strategy||'auto',original_volume:Number(data.original_volume??1),clip_assets:[]}; state.project.spec.slots.push(slot); state.activeSlotId=slot.id; clearPlan(); render(); await save(); toast('已导入 1 个结构段','success'); } catch(error){toast(`导入失败：${error.message}`,'error');}
   }
   async function removeSlot(id) {
     const slot=state.project.spec.slots.find(item=>item.id===id); if(!slot||!confirm(`删除「${slot.name}」？其中 ${slot.clip_assets.length} 个素材也会从本地磁盘永久删除。`)) return;
     try { const data=await api(`/api/remix/projects/${state.projectId}/slots/${id}`,{method:'DELETE'}); state.project=normalizeProject(data.project); state.activeSlotId=state.project.spec.slots[0]?.id||null; clearPlan(); render(); toast(`结构段和 ${data.deleted_assets} 个本地素材已删除`,'success'); } catch(error){toast(error.message,'error');}
   }
   function updateSlot(key,value){const slot=activeSlot();if(!slot)return;slot[key]=value;clearPlan();render();save();}
+  function updateEditMode(value){const slot=activeSlot();if(!slot)return;slot.edit_mode=value==='smart'?'smart':'single';slot.shot_count=slot.edit_mode==='smart'?Math.max(2,Number(slot.shot_count||2)):1;clearPlan();render();save();}
+  function updateShotCount(value){const slot=activeSlot();if(!slot)return;const available=slot.clip_assets.filter(clip=>clip.enabled!==false).length;slot.shot_count=Math.max(2,Math.min(available||2,Number(value)||2));clearPlan();render();save();}
   function updateSpec(key,value){state.project.spec[key]=value;clearPlan();render();save();}
+  function updateAudioMode(value){state.project.spec.audio_type=value==='bgm_global'?'bgm_global':'bgm_timeline';clearPlan();render();save();}
   function dragStart(id){state.dragSlotId=id;}
   function dropSlot(targetId){if(!state.dragSlotId||state.dragSlotId===targetId)return;const slots=state.project.spec.slots;const from=slots.findIndex(x=>x.id===state.dragSlotId),to=slots.findIndex(x=>x.id===targetId);const[moved]=slots.splice(from,1);slots.splice(to,0,moved);state.dragSlotId=null;clearPlan();render();save();}
 
-  async function upload(kind,slotId,files){if(!files?.length)return;const form=new FormData();form.append('kind',kind);if(slotId)form.append('slot_id',slotId);Array.from(files).forEach(file=>form.append('files',file));toast(`正在检测并上传 ${files.length} 个文件…`);try{const data=await api(`/api/remix/projects/${state.projectId}/media`,{method:'POST',body:form});if(kind==='clip')activeSlot().clip_assets.push(...data.assets);else state.project.spec.audio_assets.push(...data.assets);clearPlan();render();await save();toast(`已上传并检测 ${data.assets.length} 个文件`,'success');}catch(error){toast(error.message,'error');}}
+  async function upload(kind,slotId,files){if(!files?.length)return;const form=new FormData();form.append('kind',kind);if(slotId)form.append('slot_id',slotId);Array.from(files).forEach(file=>form.append('files',file));toast(`正在检测并上传 ${files.length} 个文件…`);try{const data=await api(`/api/remix/projects/${state.projectId}/media`,{method:'POST',body:form});if(kind==='clip')activeSlot().clip_assets.push(...data.assets);else assignAudioRanges(data.assets);clearPlan();render();await save();toast(`已上传并检测 ${data.assets.length} 个文件`,'success');}catch(error){toast(error.message,'error');}}
   const uploadClips=files=>upload('clip',state.activeSlotId,files), uploadAudio=files=>upload('audio',null,files);
 
   function updateAsset(kind,id,key,value){const assets=kind==='clip'?activeSlot().clip_assets:state.project.spec.audio_assets;const asset=assets.find(item=>item.id===id);if(asset)asset[key]=value;clearPlan();render();save();}
+  function assignAudioRanges(assets){const spec=state.project.spec,slotCount=Math.max(1,spec.slots.length);if(spec.audio_type==='bgm_global'){assets.forEach(audio=>{audio.start_slot=1;audio.end_slot=slotCount;audio.enabled=true;spec.audio_assets.push(audio);});return;}if(!spec.audio_assets.length){assets.forEach((audio,index)=>{if(assets.length<=slotCount){audio.start_slot=Math.floor(index*slotCount/assets.length)+1;audio.end_slot=Math.max(audio.start_slot,Math.floor((index+1)*slotCount/assets.length));}else{audio.start_slot=audio.end_slot=index%slotCount+1;}audio.enabled=true;spec.audio_assets.push(audio);});return;}const enabled=spec.audio_assets.filter(item=>item.enabled!==false),groups=[...new Map(enabled.map(item=>[`${item.start_slot||1}:${item.end_slot||slotCount}`,{start:Number(item.start_slot||1),end:Number(item.end_slot||slotCount)}])).values()],occupied=new Set();groups.forEach(group=>{for(let i=group.start;i<=group.end;i++)occupied.add(i);});assets.forEach((audio,index)=>{const available=Array.from({length:slotCount},(_,i)=>i+1).find(slot=>!occupied.has(slot));const group=available?{start:available,end:available}:groups[index%Math.max(1,groups.length)]||{start:1,end:slotCount};audio.start_slot=group.start;audio.end_slot=group.end;audio.enabled=true;spec.audio_assets.push(audio);if(available){occupied.add(available);groups.push(group);}});}
+  function updateAudioRange(id,key,value){const audio=state.project.spec.audio_assets.find(item=>item.id===id);if(!audio)return;audio[key]=Number(value);if(key==='start_slot'&&audio.end_slot<audio.start_slot)audio.end_slot=audio.start_slot;if(key==='end_slot'&&audio.start_slot>audio.end_slot)audio.start_slot=audio.end_slot;clearPlan();render();save();}
   async function deleteAsset(kind,id,encodedName){const name=decodeURIComponent(encodedName);if(!confirm(`确定删除「${name}」？文件会从本地磁盘永久删除，已有成片不受影响。`))return;try{const data=await api(`/api/remix/projects/${state.projectId}/media/${id}`,{method:'DELETE'});state.project=normalizeProject(data.project);if(!state.project.spec.slots.some(slot=>slot.id===state.activeSlotId))state.activeSlotId=state.project.spec.slots[0]?.id||null;clearPlan();render();toast('素材及本地文件已删除','success');}catch(error){toast(error.message,'error');}}
   function toggleAudio(id,button){const audio=document.getElementById(`audio-${id}`);if(!audio)return;if(audio.paused){document.querySelectorAll('.editor-audio-item audio').forEach(item=>{if(item!==audio)item.pause();});audio.play();button.textContent='❚❚';audio.onended=()=>button.textContent='▶';}else{audio.pause();button.textContent='▶';}}
 
@@ -257,16 +330,19 @@
   async function startBatch(kind,signatures){try{const data=await api(`/api/remix/projects/${state.projectId}/plans/${state.plan.plan_id}/render`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind,signatures})});if(kind==='preview')state.previewBatch=data.batch;else state.finalBatch=data.batch;render();pollBatch(data.batch.id,kind);}catch(error){toast(error.message,'error');}}
   function pollBatch(batchId,kind){clearTimeout(state.pollTimer);state.pollTimer=setTimeout(async()=>{try{const data=await api(`/api/remix/render-batches/${batchId}`);if(kind==='preview')state.previewBatch=data.batch;else state.finalBatch=data.batch;render();if(['queued','running'].includes(data.batch.status))pollBatch(batchId,kind);else{toast(data.batch.status==='done'?(kind==='preview'?'低清预览已生成，请勾选满意组合':'高清成片已生成'):`生成完成，${data.batch.error||'部分项目失败'}`,data.batch.status==='done'?'success':'error');}}catch(error){toast(error.message,'error');}},1100);}
   function toggleSelection(signature,checked){if(checked)state.selected.add(signature);else state.selected.delete(signature);render();}
+  function setPreviewSort(value){state.previewSort=value==='original'?'original':'difference';render();}
+  function setPreviewTagFilter(value){state.previewTagFilter=['all','untagged','favorite','candidate','reject'].includes(value)?value:'all';render();}
+  async function setReviewTag(signature,reviewTag){const item=state.plan?.items?.find(row=>row.signature===signature);if(!item)return;const previous=item.review_tag||'',next=previous===reviewTag?'':reviewTag;item.review_tag=next;render();try{await api(`/api/remix/projects/${state.projectId}/plans/${state.plan.plan_id}/review`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({signature,review_tag:next})});toast(next?`已标记为${next==='favorite'?'优选':next==='candidate'?'备选':'淘汰'}`:'已取消标记','success');}catch(error){item.review_tag=previous;render();toast(error.message,'error');}}
   function startRender(){if(!state.selected.size)return toast('请先勾选满意的低清预览','error');startBatch('final',[...state.selected]);}
   function clearPlan(){state.plan=null;state.previewBatch=null;state.finalBatch=null;state.selected.clear();clearTimeout(state.pollTimer);}
 
-  function showSettings(){const spec=state.project.spec;showModal(`<div class="modal-head"><div><p class="eyebrow">PROJECT SETTINGS</p><h3>项目设置</h3></div><button onclick="RemixWorkbench.closeModal()">×</button></div><form onsubmit="RemixWorkbench.saveSettings(event)" class="modal-form"><div class="form-two"><label>画布比例<select name="canvas_ratio"><option ${spec.canvas_ratio==='9:16'?'selected':''}>9:16</option><option ${spec.canvas_ratio==='16:9'?'selected':''}>16:9</option><option ${spec.canvas_ratio==='1:1'?'selected':''}>1:1</option></select></label><label>输出分辨率<input name="resolution" value="${escapeHtml(spec.resolution||'1080x1920')}"></label></div><label>主音轨类型<select name="audio_type"><option value="voiceover" ${spec.audio_type!=='bgm'?'selected':''}>口播音轨：原声段暂停后续播</option><option value="bgm" ${spec.audio_type==='bgm'?'selected':''}>BGM：原声段自动压低</option></select></label><label>项目备注<textarea name="notes" rows="3">${escapeHtml(spec.notes||'')}</textarea></label><div class="modal-actions"><button type="button" class="btn-ghost" onclick="RemixWorkbench.closeModal()">取消</button><button class="btn-primary">保存设置</button></div></form>`);}
+  function showSettings(){const spec=state.project.spec;showModal(`<div class="modal-head"><div><p class="eyebrow">PROJECT SETTINGS</p><h3>项目设置</h3></div><button onclick="RemixWorkbench.closeModal()">×</button></div><form onsubmit="RemixWorkbench.saveSettings(event)" class="modal-form"><div class="form-two"><label>画布比例<select name="canvas_ratio"><option ${spec.canvas_ratio==='9:16'?'selected':''}>9:16</option><option ${spec.canvas_ratio==='16:9'?'selected':''}>16:9</option><option ${spec.canvas_ratio==='1:1'?'selected':''}>1:1</option></select></label><label>输出分辨率<input name="resolution" value="${escapeHtml(spec.resolution||'1080x1920')}"></label></div><p class="modal-note">当前音频模式：${spec.audio_type==='bgm_global'?'全局单 BGM':'多段 BGM 时间线'}。可在工作台右侧随时切换。</p><label>项目备注<textarea name="notes" rows="3">${escapeHtml(spec.notes||'')}</textarea></label><div class="modal-actions"><button type="button" class="btn-ghost" onclick="RemixWorkbench.closeModal()">取消</button><button class="btn-primary">保存设置</button></div></form>`);}
   function showModal(content){closeModal();const modal=document.createElement('div');modal.id='remix-modal';modal.className='modal-backdrop';modal.innerHTML=`<div class="app-modal">${content}</div>`;modal.addEventListener('click',event=>{if(event.target===modal)closeModal();});document.body.appendChild(modal);}
   function closeModal(){document.getElementById('remix-modal')?.remove();}
   function saveSettings(event){event.preventDefault();Object.assign(state.project.spec,Object.fromEntries(new FormData(event.target).entries()));closeModal();clearPlan();render();save();toast('项目设置已保存','success');}
   function formatSize(bytes){if(!bytes)return'—';return bytes>1048576?`${(bytes/1048576).toFixed(1)} MB`:`${Math.ceil(bytes/1024)} KB`;}
   function formatDuration(seconds){if(!seconds)return'—';const value=Math.round(seconds);return `${Math.floor(value/60)}:${String(value%60).padStart(2,'0')}`;}
 
-  window.RemixWorkbench={open,save,renameProject,selectSlot,searchClips,addSlot,importSlot,removeSlot,updateSlot,updateSpec,dragStart,dropSlot,uploadClips,uploadAudio,updateAsset,deleteAsset,toggleAudio,plan,toggleSelection,startRender,showSettings,closeModal,saveSettings};
+  window.RemixWorkbench={open,save,renameProject,selectSlot,searchClips,addSlot,importSlot,removeSlot,updateSlot,updateEditMode,updateShotCount,updateSpec,updateAudioMode,dragStart,dropSlot,uploadClips,uploadAudio,updateAsset,updateAudioRange,deleteAsset,toggleAudio,plan,toggleSelection,setPreviewSort,setPreviewTagFilter,setReviewTag,startRender,showSettings,closeModal,saveSettings};
   window.addEventListener('DOMContentLoaded',open);
 })();

@@ -14,7 +14,7 @@ from flask import Blueprint, jsonify, request, send_file, send_from_directory, s
 from config import REMIX_MEDIA_DIR, REMIX_OUTPUT_DIR
 from db import db_conn
 from services.remix.media_probe import probe_media
-from services.remix.planner import build_plan, calculate_capacity
+from services.remix.planner import build_plan, calculate_capacity, score_video_differences
 from services.remix.renderer import run_render_batch
 
 
@@ -45,11 +45,7 @@ def _default_spec():
         "canvas_ratio": "9:16",
         "resolution": "1080x1920",
         "fps": 30,
-        "audio_type": "voiceover",
-        "master_volume": 1.0,
-        "main_track_volume": 1.0,
-        "original_volume": 1.0,
-        "bgm_duck_volume": 0.2,
+        "audio_type": "bgm_timeline",
         "notes": "",
         "slots": [],
         "audio_assets": [],
@@ -369,7 +365,7 @@ def remix_latest_plan(project_id):
     if not plan:
         return jsonify({"plan": None, "batches": []})
     plan_data = dict(plan)
-    plan_data["items"] = json.loads(plan_data.pop("items_json") or "[]")
+    plan_data["items"] = score_video_differences(json.loads(plan_data.pop("items_json") or "[]"))
     with db_conn() as conn:
         batches = conn.execute(
             "SELECT * FROM mix_render_batches WHERE plan_id=? AND user=? ORDER BY created_at DESC",
@@ -383,6 +379,37 @@ def remix_latest_plan(project_id):
         },
         "batches": [_serialize_batch(row) for row in batches],
     })
+
+
+@remix_bp.route("/api/remix/projects/<project_id>/plans/<plan_id>/review", methods=["PUT"])
+def remix_review_plan_item(project_id, plan_id):
+    if not _project_row(project_id):
+        return jsonify({"error": "项目不存在或无权访问"}), 404
+    data = request.get_json(silent=True) or {}
+    signature = str(data.get("signature") or "")
+    review_tag = str(data.get("review_tag") or "")
+    if review_tag not in {"", "favorite", "candidate", "reject"}:
+        return jsonify({"error": "无效的预览标签"}), 400
+    with db_conn() as conn:
+        plan = conn.execute(
+            "SELECT items_json FROM mix_plans WHERE id=? AND project_id=? AND user=?",
+            (plan_id, project_id, session["user"]),
+        ).fetchone()
+        if not plan:
+            return jsonify({"error": "组合方案不存在或无权访问"}), 404
+        items = json.loads(plan["items_json"] or "[]")
+        item = next((row for row in items if row.get("signature") == signature), None)
+        if not item:
+            return jsonify({"error": "组合不存在"}), 404
+        if review_tag:
+            item["review_tag"] = review_tag
+        else:
+            item.pop("review_tag", None)
+        conn.execute(
+            "UPDATE mix_plans SET items_json=? WHERE id=? AND project_id=? AND user=?",
+            (json.dumps(items, ensure_ascii=False), plan_id, project_id, session["user"]),
+        )
+    return jsonify({"signature": signature, "review_tag": review_tag})
 
 
 @remix_bp.route("/api/remix/projects/<project_id>/plans/<plan_id>/render", methods=["POST"])

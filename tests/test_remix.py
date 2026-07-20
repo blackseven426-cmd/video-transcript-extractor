@@ -8,29 +8,35 @@ from unittest.mock import patch
 import db
 import routes.remix_routes as remix_routes
 from app import app
-from services.remix.planner import build_plan, calculate_capacity
+from services.remix.planner import build_plan, calculate_capacity, score_video_differences
 from services.remix.media_probe import probe_media
 from services.remix.renderer import render_item
 
 
 def sample_spec():
     return {
+        "audio_type": "bgm_timeline",
         "slots": [
             {
                 "id": "hook",
                 "name": "钩子",
                 "required": True,
-                "sound_mode": "main",
+                "use_original": False,
+                "edit_mode": "smart",
+                "shot_count": 2,
                 "clip_assets": [
                     {"id": "hook-1", "name": "钩子 1"},
                     {"id": "hook-2", "name": "钩子 2"},
+                    {"id": "hook-3", "name": "钩子 3"},
                 ],
             },
             {
                 "id": "demo",
                 "name": "产品展示",
                 "required": True,
-                "sound_mode": "original",
+                "use_original": True,
+                "edit_mode": "single",
+                "shot_count": 1,
                 "clip_assets": [
                     {"id": "demo-1", "name": "展示 1"},
                     {"id": "demo-2", "name": "展示 2"},
@@ -38,10 +44,10 @@ def sample_spec():
             },
         ],
         "audio_assets": [
-            {"id": "audio-1", "name": "口播 1"},
-            {"id": "audio-2", "name": "口播 2"},
+            {"id": "audio-1", "name": "BGM 1", "start_slot": 1, "end_slot": 1},
+            {"id": "audio-2", "name": "BGM 2", "start_slot": 2, "end_slot": 2},
         ],
-        "target_count": 8,
+        "target_count": 12,
         "seed": 42,
         "dedupe": True,
     }
@@ -50,27 +56,105 @@ def sample_spec():
 class RemixPlannerTests(unittest.TestCase):
     def test_capacity_and_unique_signatures(self):
         spec = sample_spec()
-        self.assertEqual(calculate_capacity(spec), 8)
-        plan = build_plan(spec, 8, 42)
+        self.assertEqual(calculate_capacity(spec), 12)
+        plan = build_plan(spec, 12, 42)
         signatures = {item["signature"] for item in plan["items"]}
-        self.assertEqual(len(signatures), 8)
+        self.assertEqual(len(signatures), 12)
+        self.assertTrue(all(len(item["segments"][0]["clips"]) == 2 for item in plan["items"]))
+        self.assertEqual([track["audio_name"] for track in plan["items"][0]["audio_layout"]], ["BGM 1", "BGM 2"])
         self.assertEqual(plan["items"][0]["original_sound_slots"], ["产品展示"])
 
     def test_target_cannot_exceed_capacity(self):
-        with self.assertRaisesRegex(ValueError, "最多只能生成 8"):
-            build_plan(sample_spec(), 9, 42)
+        with self.assertRaisesRegex(ValueError, "最多只能生成 12"):
+            build_plan(sample_spec(), 13, 42)
 
-    def test_voiceover_audio_is_ignored_when_every_slot_uses_original_sound(self):
+    def test_overlapping_bgm_ranges_are_rejected(self):
         spec = sample_spec()
-        spec["audio_type"] = "voiceover"
-        for slot in spec["slots"]:
-            slot["sound_mode"] = "original"
-        self.assertEqual(calculate_capacity(spec), 4)
-        plan = build_plan(spec, 4, 42)
-        self.assertTrue(all(item["audio_id"] is None for item in plan["items"]))
+        spec["audio_assets"][0]["end_slot"] = 2
+        self.assertEqual(calculate_capacity(spec), 0)
+        with self.assertRaisesRegex(ValueError, "区间重叠"):
+            build_plan(spec, 1, 42)
 
-        spec["audio_type"] = "bgm"
-        self.assertEqual(calculate_capacity(spec), 8)
+    def test_global_bgm_pool_multiplies_capacity_and_distributes_tracks(self):
+        spec = sample_spec()
+        spec["audio_type"] = "bgm_global"
+        self.assertEqual(calculate_capacity(spec), 24)
+        plan = build_plan(spec, 24, 42)
+        names = [item["audio_layout"][0]["audio_name"] for item in plan["items"]]
+        self.assertEqual(names.count("BGM 1"), 12)
+        self.assertEqual(names.count("BGM 2"), 12)
+        self.assertTrue(all(item["audio_layout"][0]["start_slot"] == 1 for item in plan["items"]))
+        self.assertTrue(all(item["audio_layout"][0]["end_slot"] == 2 for item in plan["items"]))
+
+    def test_ten_global_tracks_can_form_one_hundred_unique_outputs(self):
+        spec = {
+            "audio_type": "bgm_global",
+            "slots": [{
+                "id": "slot",
+                "name": "结构",
+                "use_original": False,
+                "edit_mode": "single",
+                "clip_assets": [{"id": f"clip-{index}"} for index in range(10)],
+            }],
+            "audio_assets": [
+                {"id": f"audio-{index}", "name": f"BGM {index}"}
+                for index in range(10)
+            ],
+        }
+        self.assertEqual(calculate_capacity(spec), 100)
+        plan = build_plan(spec, 100, 2026)
+        audio_ids = [item["audio_layout"][0]["audio_id"] for item in plan["items"]]
+        self.assertEqual(len(set(item["signature"] for item in plan["items"])), 100)
+        self.assertTrue(all(audio_ids.count(f"audio-{index}") == 10 for index in range(10)))
+        first = [item["signature"] for item in build_plan(spec, 20, 2026)["items"]]
+        repeated = [item["signature"] for item in build_plan(spec, 20, 2026)["items"]]
+        changed = [item["signature"] for item in build_plan(spec, 20, 2027)["items"]]
+        self.assertEqual(first, repeated)
+        self.assertNotEqual(first, changed)
+
+    def test_timeline_groups_tracks_with_the_same_structure_range(self):
+        spec = sample_spec()
+        spec["audio_assets"].extend([
+            {"id": "audio-1b", "name": "BGM 1B", "start_slot": 1, "end_slot": 1},
+            {"id": "audio-2b", "name": "BGM 2B", "start_slot": 2, "end_slot": 2},
+        ])
+        self.assertEqual(calculate_capacity(spec), 48)
+        plan = build_plan(spec, 48, 42)
+        timelines = {
+            tuple(track["audio_id"] for track in item["audio_layout"])
+            for item in plan["items"]
+        }
+        self.assertEqual(timelines, {
+            ("audio-1", "audio-2"),
+            ("audio-1", "audio-2b"),
+            ("audio-1b", "audio-2"),
+            ("audio-1b", "audio-2b"),
+        })
+        self.assertEqual(len({item["signature"] for item in plan["items"]}), 48)
+
+    def test_video_difference_ranks_visual_outlier_and_ignores_audio(self):
+        def item(signature, first, second, audio):
+            return {
+                "signature": signature,
+                "segments": [
+                    {"slot_id": "s1", "clips": [{"clip_id": first}]},
+                    {"slot_id": "s2", "clips": [{"clip_id": second}]},
+                ],
+                "audio_layout": [{"audio_id": audio}],
+            }
+
+        items = score_video_differences([
+            item("a", "same", "left", "audio-1"),
+            item("b", "same", "right", "audio-2"),
+            item("c", "other", "outlier", "audio-1"),
+        ])
+        self.assertEqual([row["video_difference_score"] for row in items], [75.0, 75.0, 100.0])
+
+        same_video = score_video_differences([
+            item("audio-a", "same", "same", "audio-1"),
+            item("audio-b", "same", "same", "audio-2"),
+        ])
+        self.assertEqual([row["video_difference_score"] for row in same_video], [0.0, 0.0])
 
 
 class RemixApiTests(unittest.TestCase):
@@ -123,12 +207,51 @@ class RemixApiTests(unittest.TestCase):
 
         response = self.client.post(
             f"/api/remix/projects/{project['id']}/plan",
-            json={"target_count": 8, "seed": 42},
+            json={"target_count": 12, "seed": 42},
         )
         self.assertEqual(response.status_code, 200)
         body = response.get_json()
-        self.assertEqual(body["capacity"], 8)
-        self.assertEqual(len({item["signature"] for item in body["items"]}), 8)
+        self.assertEqual(body["capacity"], 12)
+        self.assertEqual(len({item["signature"] for item in body["items"]}), 12)
+
+    def test_preview_review_tag_is_persisted_in_plan(self):
+        project = self.create_project()
+        spec = project["spec"]
+        spec.update(sample_spec())
+        self.client.put(
+            f"/api/remix/projects/{project['id']}",
+            json={"name": project["name"], "spec": spec},
+        )
+        response = self.client.post(
+            f"/api/remix/projects/{project['id']}/plan",
+            json={"target_count": 2, "seed": 42},
+        )
+        plan = response.get_json()
+        signature = plan["items"][0]["signature"]
+
+        response = self.client.put(
+            f"/api/remix/projects/{project['id']}/plans/{plan['plan_id']}/review",
+            json={"signature": signature, "review_tag": "favorite"},
+        )
+        self.assertEqual(response.status_code, 200)
+        latest = self.client.get(f"/api/remix/projects/{project['id']}/latest-plan").get_json()
+        reviewed = next(item for item in latest["plan"]["items"] if item["signature"] == signature)
+        self.assertEqual(reviewed["review_tag"], "favorite")
+
+        response = self.client.put(
+            f"/api/remix/projects/{project['id']}/plans/{plan['plan_id']}/review",
+            json={"signature": signature, "review_tag": "invalid"},
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_editor_routes_do_not_return_404(self):
+        project = self.create_project()
+        response = self.client.get(f"/remix/projects/{project['id']}")
+        self.assertEqual(response.status_code, 200)
+        response.close()
+        response = self.client.get(f"/web/remix-project.html?project_id={project['id']}")
+        self.assertEqual(response.status_code, 200)
+        response.close()
 
     def test_invalid_upload_does_not_partially_save(self):
         project = self.create_project()
@@ -188,18 +311,23 @@ class RemixRendererTests(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.video_main = os.path.join(self.temp_dir.name, "main.mp4")
         self.video_original = os.path.join(self.temp_dir.name, "original.mp4")
-        self.audio = os.path.join(self.temp_dir.name, "voice.wav")
+        self.audio = os.path.join(self.temp_dir.name, "bgm-one.wav")
+        self.audio_two = os.path.join(self.temp_dir.name, "bgm-two.wav")
         self.output = os.path.join(self.temp_dir.name, "output", "preview.mp4")
         self._make_video(self.video_main, "red", 440)
         self._make_video(self.video_original, "blue", 660)
-        subprocess.run([
-            "ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
-            "sine=frequency=330:sample_rate=48000:duration=0.8",
-            "-c:a", "pcm_s16le", self.audio,
-        ], check=True)
+        self._make_audio(self.audio, 330)
+        self._make_audio(self.audio_two, 550)
 
     def tearDown(self):
         self.temp_dir.cleanup()
+
+    def _make_audio(self, target, frequency):
+        subprocess.run([
+            "ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+            f"sine=frequency={frequency}:sample_rate=48000:duration=0.8",
+            "-c:a", "pcm_s16le", target,
+        ], check=True)
 
     def _make_video(self, target, color, frequency):
         subprocess.run([
@@ -209,31 +337,39 @@ class RemixRendererTests(unittest.TestCase):
             "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", target,
         ], check=True)
 
-    def test_preview_render_has_video_audio_and_expected_duration(self):
+    def test_preview_renders_smart_shots_with_two_bgm_ranges(self):
         spec = {
-            "resolution": "720x1280",
-            "fps": 30,
-            "audio_type": "voiceover",
-            "master_volume": 0.9,
-            "main_track_volume": 0.8,
-            "original_volume": 0.7,
+            "resolution": "720x1280", "fps": 30, "audio_type": "bgm_timeline",
             "slots": [
-                {"id": "main", "sound_mode": "main", "main_volume": 0.75, "clip_assets": [{"id": "main-clip", "volume": 0.5}]},
-                {"id": "original", "sound_mode": "original", "original_volume": 0.65, "clip_assets": [{"id": "original-clip", "volume": 0.6}]},
+                {"id": "main", "use_original": False, "clip_assets": [{"id": "main-clip", "volume": 0.5}, {"id": "second-clip", "volume": 0.6}]},
+                {"id": "original", "use_original": True, "original_volume": 0.65, "clip_assets": [{"id": "original-clip", "volume": 0.6}]},
             ],
-            "audio_assets": [{"id": "voice", "volume": 0.85}],
+            "audio_assets": [
+                {"id": "bgm-one", "volume": 0.85, "start_slot": 1, "end_slot": 1},
+                {"id": "bgm-two", "volume": 0.75, "start_slot": 2, "end_slot": 2},
+            ],
         }
         item = {
-            "audio_id": "voice",
+            "audio_layout": [
+                {"audio_id": "bgm-one", "audio_name": "BGM 1", "start_slot": 1, "end_slot": 1},
+                {"audio_id": "bgm-two", "audio_name": "BGM 2", "start_slot": 2, "end_slot": 2},
+            ],
             "segments": [
-                {"slot_id": "main", "clip_id": "main-clip", "clip_name": "主音轨片段", "sound_mode": "main"},
-                {"slot_id": "original", "clip_id": "original-clip", "clip_name": "原声片段", "sound_mode": "original"},
+                {"slot_id": "main", "slot_index": 1, "use_original": False, "clips": [
+                    {"clip_id": "main-clip", "clip_name": "镜头 1", "clip_volume": 0.5},
+                    {"clip_id": "second-clip", "clip_name": "镜头 2", "clip_volume": 0.6},
+                ]},
+                {"slot_id": "original", "slot_index": 2, "use_original": True, "clips": [
+                    {"clip_id": "original-clip", "clip_name": "原声镜头", "clip_volume": 0.6},
+                ]},
             ],
         }
         media = {
             "main-clip": {"stored_path": self.video_main},
+            "second-clip": {"stored_path": self.video_original},
             "original-clip": {"stored_path": self.video_original},
-            "voice": {"stored_path": self.audio},
+            "bgm-one": {"stored_path": self.audio},
+            "bgm-two": {"stored_path": self.audio_two},
         }
 
         duration = render_item(item, spec, media, self.output, kind="preview")
@@ -241,43 +377,34 @@ class RemixRendererTests(unittest.TestCase):
         self.assertTrue(result["has_video"])
         self.assertTrue(result["has_audio"])
         self.assertEqual((result["width"], result["height"]), (360, 640))
-        self.assertGreater(duration, 1.1)
+        self.assertGreater(duration, 1.2)
         self.assertAlmostEqual(result["duration"], duration, delta=0.2)
 
-    def test_bgm_render_mixes_ducked_music_with_original_track(self):
+    def test_preview_renders_global_bgm_with_optional_original_audio(self):
         spec = {
             "resolution": "720x1280",
             "fps": 30,
-            "audio_type": "bgm",
-            "master_volume": 1,
-            "main_track_volume": 0.8,
-            "original_volume": 0.7,
-            "bgm_duck_volume": 0.2,
+            "audio_type": "bgm_global",
             "slots": [
-                {"id": "main", "main_volume": 1, "clip_assets": [{"id": "main-clip", "volume": 1}]},
-                {"id": "original", "original_volume": 1, "clip_assets": [{"id": "original-clip", "volume": 1}]},
+                {"id": "main", "name": "无原声段", "use_original": False, "clip_assets": [{"id": "main-clip"}]},
+                {"id": "original", "name": "原声段", "use_original": True, "clip_assets": [{"id": "original-clip"}]},
             ],
-            "audio_assets": [{"id": "voice", "volume": 1}],
+            "audio_assets": [{"id": "bgm-one", "name": "全局 BGM", "volume": 0.8}],
         }
-        item = {
-            "audio_id": "voice",
-            "segments": [
-                {"slot_id": "main", "clip_id": "main-clip", "clip_name": "主音轨片段", "sound_mode": "main"},
-                {"slot_id": "original", "clip_id": "original-clip", "clip_name": "原声片段", "sound_mode": "original"},
-            ],
-        }
+        item = build_plan(spec, 1, 42)["items"][0]
         media = {
             "main-clip": {"stored_path": self.video_main},
             "original-clip": {"stored_path": self.video_original},
-            "voice": {"stored_path": self.audio},
+            "bgm-one": {"stored_path": self.audio},
         }
-        bgm_output = os.path.join(self.temp_dir.name, "output", "bgm-preview.mp4")
 
-        duration = render_item(item, spec, media, bgm_output, kind="preview")
-        result = probe_media(bgm_output)
+        duration = render_item(item, spec, media, self.output, kind="preview")
+        result = probe_media(self.output)
+        self.assertEqual(item["audio_layout"][0]["start_slot"], 1)
+        self.assertEqual(item["audio_layout"][0]["end_slot"], 2)
         self.assertTrue(result["has_video"])
         self.assertTrue(result["has_audio"])
-        self.assertGreater(duration, 0.8)
+        self.assertAlmostEqual(result["duration"], duration, delta=0.2)
 
 
 if __name__ == "__main__":
