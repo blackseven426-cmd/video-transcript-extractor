@@ -26,3 +26,5 @@ PRODUCT_PROFILES_FILE = os.getenv("PRODUCT_PROFILES_FILE", os.path.join(BASE_DIR
 CAPCUT_MATE_URL = os.getenv("CAPCUT_MATE_URL", "http://localhost:30000")
 EDIT_ASSETS_DIR = os.getenv("EDIT_ASSETS_DIR", os.path.join(UPLOAD_DIR, "edit_assets"))
 TTS_DEFAULT_VOICE = os.getenv("TTS_DEFAULT_VOICE", "zh-CN-XiaoxiaoNeural")
+REMIX_MEDIA_DIR = os.getenv("REMIX_MEDIA_DIR", os.path.join(BASE_DIR, "data", "remix_media"))
+REMIX_OUTPUT_DIR = os.getenv("REMIX_OUTPUT_DIR", os.path.join(BASE_DIR, "data", "remix_outputs"))

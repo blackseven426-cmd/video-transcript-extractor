@@ -33,6 +33,8 @@ platform_users.json
 # 运行产生的历史任务产物（封面 / xlsx / 中间文件，体量大）
 data/jobs/
 data/temp/
+data/remix_media/
+data/remix_outputs/
 
 # 插件同步的 cookie（含登录态，不入库）
 data/douyin_cookie.txt

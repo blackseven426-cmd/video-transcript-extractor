@@ -8,16 +8,41 @@
 </head>
 <body>
 
+<aside class="app-sidebar">
+  <button class="sidebar-brand" onclick="switchView('home')" aria-label="返回首页">
+    <span class="brand-mark">A</span>
+    <span><strong>AI HUB</strong><small>内容生产中台</small></span>
+  </button>
+  <nav class="sidebar-nav" aria-label="主导航">
+    <button class="side-nav-item active" data-view="home" onclick="switchView('home')"><span class="nav-icon">⌂</span>首页</button>
+    <div class="side-nav-group">
+      <div class="side-nav-label">文案工作台</div>
+      <button class="side-nav-sub" data-view="extract" onclick="switchView('extract')"><span>1</span>文案提取</button>
+      <button class="side-nav-sub" data-view="analyze" onclick="switchView('analyze')"><span>2</span>文案分析</button>
+      <button class="side-nav-sub" data-view="structure" onclick="switchView('structure')"><span>3</span>文案结构化</button>
+      <button class="side-nav-sub" data-view="script" onclick="switchView('script')"><span>4</span>脚本生成</button>
+    </div>
+    <button class="side-nav-item" data-view="mix" onclick="switchView('mix')"><span class="nav-icon">✣</span>混剪工作台</button>
+    <button class="side-nav-item" data-view="tasks" onclick="switchView('tasks');loadTasks()"><span class="nav-icon">▣</span>我的任务</button>
+    <button class="side-nav-item" data-view="artifacts" onclick="switchView('artifacts')"><span class="nav-icon">◇</span>产物中心</button>
+    <button id="tab-users" class="side-nav-item" data-view="users" onclick="switchView('users');loadUsers()" style="display:none"><span class="nav-icon">⚙</span>系统管理</button>
+  </nav>
+  <div class="sidebar-foot">
+    <div class="storage-card"><span>本地工作空间</span><strong>项目数据已持久化</strong><div><i></i></div></div>
+    <div class="sidebar-user"><div class="user-avatar" id="sidebar-user-avatar">U</div><span><strong id="sidebar-user-label">用户</strong><small>内容运营</small></span></div>
+  </div>
+</aside>
+
 <!-- Main -->
 <div class="main-wrap">
   <header class="main-header">
-    <span class="header-brand">AIHUB</span>
-    <h1 id="page-title">文案提取</h1>
+    <div class="header-title-wrap"><h1 id="page-title">首页</h1><span id="page-subtitle">概览与快捷入口</span></div>
     <div class="header-spacer"></div>
+    <label class="header-search"><span>⌕</span><input type="search" placeholder="搜索任务、产物或项目…" aria-label="搜索"></label>
     <button id="tab-tasks" class="header-icon-btn" onclick="switchView('tasks');loadTasks()" title="我的任务">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M9 14l2 2 4-4"/></svg>
     </button>
-    <button id="tab-users" class="header-icon-btn" onclick="switchView('users');loadUsers()" title="用户管理" style="display:none">
+    <button id="header-users" class="header-icon-btn" onclick="switchView('users');loadUsers()" title="用户管理" style="display:none">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
     </button>
     <div class="header-user">
@@ -33,6 +58,25 @@
 
   <div class="main-content">
 
+  <section id="view-home" class="home-view">
+    <div class="home-hero">
+      <div><p class="eyebrow">AI CONTENT OPERATIONS</p><h2>早上好，<span id="home-user-name">创作者</span> 👋</h2><p>从文案洞察到批量混剪，今天想先处理哪一块？</p></div>
+      <button class="btn-soft" onclick="switchView('mix')">新建混剪项目 <span>→</span></button>
+    </div>
+    <div class="section-heading"><div><h3>快速开始</h3><p>文案生产止于脚本，混剪作为独立工作台运行</p></div></div>
+    <div class="quick-grid">
+      <button class="quick-card" onclick="switchView('extract')"><span class="quick-order">01</span><div class="quick-icon peach">◫</div><h4>文案提取</h4><p>批量提取视频口播文案</p><i>开始处理 →</i></button>
+      <button class="quick-card" onclick="switchView('analyze')"><span class="quick-order">02</span><div class="quick-icon gold">◔</div><h4>文案分析</h4><p>发现高频话术与趋势</p><i>查看分析 →</i></button>
+      <button class="quick-card" onclick="switchView('structure')"><span class="quick-order">03</span><div class="quick-icon green">▦</div><h4>文案结构化</h4><p>拆解钩子、卖点与节奏</p><i>开始拆解 →</i></button>
+      <button class="quick-card" onclick="switchView('script')"><span class="quick-order">04</span><div class="quick-icon violet">▤</div><h4>脚本生成</h4><p>组合素材生成可用脚本</p><i>生成脚本 →</i></button>
+      <button class="quick-card quick-card-mix" onclick="switchView('mix')"><span class="quick-badge">独立模块</span><div class="quick-icon orange">▶</div><h4>混剪工作台</h4><p>结构片段 × 独立音轨，批量规划成片</p><i>打开工作台 →</i></button>
+    </div>
+    <div class="home-dashboard-grid">
+      <section class="dashboard-card recent-card"><div class="section-heading"><div><h3>最近任务</h3><p>继续处理或查看运行状态</p></div><button class="text-btn" onclick="switchView('tasks');loadTasks()">查看全部</button></div><div id="home-task-list" class="home-task-list"><div class="empty-state compact">暂无任务</div></div></section>
+      <section class="dashboard-card metrics-card"><div class="section-heading"><div><h3>数据概览</h3><p>当前工作空间</p></div></div><div class="metric-grid"><div><span>处理任务</span><strong id="metric-tasks">0</strong><small>累计任务</small></div><div><span>脚本产物</span><strong id="metric-artifacts">0</strong><small>本地记录</small></div><div><span>混剪项目</span><strong id="metric-projects">0</strong><small>可继续编辑</small></div><div><span>组合容量</span><strong id="metric-capacity">0</strong><small>当前项目</small></div></div></section>
+    </div>
+  </section>
+
   <!-- 产物库 -->
   <div class="artifact-panel" id="artifact-panel" style="display:none">
     <div class="artifact-header" onclick="toggleArtifactPanel()">
@@ -46,7 +90,7 @@
   </div>
 
   <!-- ===== 工作区（双栏布局） ===== -->
-  <div class="workspace" id="workspace">
+  <div class="workspace" id="workspace" style="display:none">
 
     <!-- ─── 左栏：步骤配置 ─── -->
     <div class="ws-left" id="ws-left">
@@ -326,7 +370,7 @@
       </div>
 
       <!-- Step 5: 自动剪辑 -->
-      <div class="ws-step" id="ws-edit">
+      <div class="ws-step legacy-edit" id="ws-edit" hidden>
         <div class="ws-step-header" onclick="switchView('edit')">
           <div class="ws-step-num"><span class="ws-num-text">5</span><span class="ws-check-icon">✓</span></div>
           <span class="ws-step-name">自动剪辑</span>
@@ -521,13 +565,14 @@
             <tbody id="gen-body"><tr><td colspan="6" class="empty">暂无数据，点击"开始生成"</td></tr></tbody>
           </table>
         </div>
-        <div class="pipe-next" id="next-script" style="display:none">
-          <button class="pipe-next-btn" onclick="pipelineNext('edit')">继续下一步：自动剪辑 →</button>
+        <div class="pipe-next script-finish" id="next-script" style="display:none">
+          <div><strong>脚本生产已完成</strong><span>可下载、复制或基于当前配置再次生成。混剪工作台为独立模块，不会自动续跑。</span></div>
+          <button class="pipe-next-btn secondary" onclick="downloadScriptGen()">下载脚本</button>
         </div>
       </div>
 
       <!-- Edit 结果 -->
-      <div id="result-edit" class="ws-result" style="display:none">
+      <div id="result-edit" class="ws-result legacy-edit" style="display:none" hidden>
         <div id="edit-script-list-wrap" style="display:none">
           <div class="settings">
             <h2>选择一条脚本</h2>
@@ -563,6 +608,15 @@
   </div><!-- /workspace -->
 
   <!-- ===== 非流水线视图 ===== -->
+  <section id="view-mix" class="mix-view" style="display:none">
+    <div id="remix-root"><div class="empty-state">正在加载混剪工作台…</div></div>
+  </section>
+
+  <section id="view-artifacts" style="display:none">
+    <div class="section-page-header"><div><p class="eyebrow">ARTIFACTS</p><h2>产物中心</h2><p>集中查看文案、分析、结构化和脚本产物。</p></div><button class="btn-soft" onclick="renderArtifactCenter()">刷新</button></div>
+    <div id="artifact-center-grid" class="artifact-center-grid"></div>
+  </section>
+
   <div id="view-tasks" style="display:none">
     <div class="actions">
       <button onclick="loadTasks()">刷新任务列表</button>
@@ -605,5 +659,6 @@
 
 <script src="https://cdn.jsdelivr.net/npm/gsap@3/dist/gsap.min.js"></script>
 <script src="/web/app.js"></script>
+<script src="/web/remix-list.js"></script>
 </body>
 </html>

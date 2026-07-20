@@ -14,10 +14,16 @@ let lastAnalysis = null;
 let struJobId = null, struEs = null, struCount = 0, struTotal = 0;
 
 const VIEW_TITLES = {
-  extract: '文案提取', tasks: '我的任务', users: '用户管理',
-  analyze: '文案分析', structure: '文案结构化', script: '脚本生成', edit: '自动剪辑',
+  home: '首页', extract: '文案提取', tasks: '我的任务', users: '系统管理',
+  analyze: '文案分析', structure: '文案结构化', script: '脚本生成',
+  mix: '混剪工作台', artifacts: '产物中心',
 };
-let currentViewName = 'extract';
+const VIEW_SUBTITLES = {
+  home: '概览与快捷入口', extract: '上传视频数据并批量提取文案', analyze: '识别高频话术与内容趋势',
+  structure: '将文案拆解为可复用结构', script: '文案生产流程的最终步骤', mix: '独立管理结构、片段、音轨与组合方案',
+  tasks: '查看全部后台任务状态', artifacts: '集中管理生成产物', users: '账号与系统设置',
+};
+let currentViewName = 'home';
 
 // 页面加载时从后端获取配置
 window.addEventListener('DOMContentLoaded', async () => {
@@ -27,8 +33,12 @@ window.addEventListener('DOMContentLoaded', async () => {
     hasBrowserCookie = !!cfg.has_browser_cookie;
     hasYgjToken = !!cfg.has_ygj_token;
     document.getElementById('user-label').textContent = cfg.current_user;
+    document.getElementById('sidebar-user-label').textContent = cfg.current_user || '用户';
+    document.getElementById('home-user-name').textContent = cfg.current_user || '创作者';
     const av = document.getElementById('user-avatar');
     if (av && cfg.current_user) av.textContent = cfg.current_user.charAt(0).toUpperCase();
+    const sideAv = document.getElementById('sidebar-user-avatar');
+    if (sideAv && cfg.current_user) sideAv.textContent = cfg.current_user.charAt(0).toUpperCase();
     if (cfg.default_excel) {
       excelPathReal = cfg.default_excel;
       const dl = document.getElementById('drop-label');
@@ -36,17 +46,15 @@ window.addEventListener('DOMContentLoaded', async () => {
       document.getElementById('excel-drop').classList.add('has-file');
     }
     if (cfg.default_outdir) document.getElementById('out-dir').value = cfg.default_outdir;
-    if (cfg.is_admin) document.getElementById('tab-users').style.display = '';
+    if (cfg.is_admin) {
+      document.getElementById('tab-users').style.display = '';
+      document.getElementById('header-users').style.display = '';
+    }
     if (cfg.script_gen_enabled) {
-      document.getElementById('tab-script').style.display = '';
       loadProfiles();
       addProductCard();
     }
-    if (cfg.auto_edit_enabled) {
-      document.getElementById('tab-edit').style.display = '';
-    }
     if (cfg.deepseek_enabled) {
-      document.getElementById('tab-structure').style.display = '';
       document.getElementById('ai-section').style.display = '';
       const pm = document.getElementById('punct-mode');
       const opt = document.createElement('option');
@@ -70,11 +78,12 @@ window.addEventListener('DOMContentLoaded', async () => {
 
   onSourceTypeChange();
   detectTotal();
+  switchView(location.hash === '#mix' ? 'mix' : 'home');
 
   // GSAP 入场动画
   if (typeof gsap !== 'undefined') {
     gsap.from('.main-header', { opacity: 0, y: -10, duration: 0.35, ease: 'power2.out', clearProps: 'all' });
-    gsap.from('.workspace', { opacity: 0, y: 16, duration: 0.4, ease: 'power2.out', delay: 0.15, clearProps: 'all' });
+    gsap.from('.home-view', { opacity: 0, y: 12, duration: 0.35, ease: 'power2.out', delay: 0.08, clearProps: 'opacity,transform' });
   }
 
   const saved = localStorage.getItem('videoJobId');
@@ -191,21 +200,30 @@ function fillTotal() {
 }
 
 // ── 视图切换 ──
-const ALL_VIEWS = ['extract','tasks','users','analyze','structure','script','edit'];
-const PIPE_VIEWS = ['extract','analyze','structure','script','edit'];
+const ALL_VIEWS = ['home','extract','tasks','users','analyze','structure','script','mix','artifacts'];
+const PIPE_VIEWS = ['extract','analyze','structure','script'];
 
 function switchView(v) {
   const title = document.getElementById('page-title');
   if (title) title.textContent = VIEW_TITLES[v] || '';
+  const subtitle = document.getElementById('page-subtitle');
+  if (subtitle) subtitle.textContent = VIEW_SUBTITLES[v] || '';
 
   const isPipe = PIPE_VIEWS.includes(v);
   const workspace = document.getElementById('workspace');
+  const artifactPanel = document.getElementById('artifact-panel');
+  const standalone = ['home', 'tasks', 'users', 'mix', 'artifacts'];
+  standalone.forEach(name => {
+    const view = document.getElementById('view-' + name);
+    if (view) view.style.display = name === v ? '' : 'none';
+  });
+  document.querySelectorAll('[data-view]').forEach(item => {
+    item.classList.toggle('active', item.dataset.view === v);
+  });
 
   if (isPipe) {
     workspace.style.display = '';
-    document.getElementById('view-tasks').style.display = 'none';
-    document.getElementById('view-users').style.display = 'none';
-
+    renderArtifacts();
     // 左栏：手风琴展开
     PIPE_VIEWS.forEach(step => {
       const ws = document.getElementById('ws-' + step);
@@ -223,8 +241,10 @@ function switchView(v) {
     if (activeStep) activeStep.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   } else {
     workspace.style.display = 'none';
-    document.getElementById('view-tasks').style.display = (v === 'tasks') ? '' : 'none';
-    document.getElementById('view-users').style.display = (v === 'users') ? '' : 'none';
+    if (artifactPanel) artifactPanel.style.display = 'none';
+    if (v === 'home') loadHomeDashboard();
+    if (v === 'mix' && window.RemixWorkbench) window.RemixWorkbench.open();
+    if (v === 'artifacts') renderArtifactCenter();
   }
 
   currentViewName = v;
@@ -864,7 +884,7 @@ function genAppend(row) {
     <td class="td-transcript" id="${rid}">${escHtml(row['脚本'] || '（生成失败，见日志）')}</td>
     <td>${row['字数'] || '-'}</td>
     <td style="max-width:280px;word-break:break-all;color:var(--text-3);font-size:11px">${escHtml(row['素材组合'] || '')}</td>
-    <td><button class="copy-btn" onclick="copyText('${rid}')">复制</button> <button class="copy-btn" onclick="genToEdit(${genResultCount})">剪辑</button></td>`;
+    <td><button class="copy-btn" onclick="copyText('${rid}')">复制</button></td>`;
   tbody.appendChild(tr);
   if (!window._genRows) window._genRows = {};
   window._genRows[genResultCount] = row;
@@ -1470,7 +1490,7 @@ const pipeline = {
   completed: new Set(),
 };
 
-const PIPE_STEPS = ['extract', 'analyze', 'structure', 'script', 'edit'];
+const PIPE_STEPS = ['extract', 'analyze', 'structure', 'script'];
 
 function pipelineMarkDone(step, outputPath) {
   pipeline.completed.add(step);
@@ -1523,7 +1543,7 @@ function toggleManualPath(prefix) {
 }
 
 // Auto-continue after step completion
-const NEXT_STEP_MAP = { extract: 'analyze', analyze: 'structure', structure: 'script', script: 'edit' };
+const NEXT_STEP_MAP = { extract: 'analyze', analyze: 'structure', structure: 'script' };
 const AUTO_STEPS = {
   analyze: () => { document.getElementById('btn-analyze').click(); },
   structure: () => { document.getElementById('btn-stru-start').click(); },
@@ -1562,7 +1582,7 @@ function cancelAutoContinue() {
 
 // ── 产物库 ──
 const ARTIFACT_KEY = 'aihub_artifacts';
-const STEP_LABELS = { extract: '文案提取', analyze: '文案分析', structure: '结构化', script: '脚本生成', edit: '自动剪辑' };
+const STEP_LABELS = { extract: '文案提取', analyze: '文案分析', structure: '结构化', script: '脚本生成' };
 
 function loadArtifacts() {
   try { return JSON.parse(localStorage.getItem(ARTIFACT_KEY)) || []; }
@@ -1631,6 +1651,61 @@ function renderArtifacts() {
       <button class="artifact-chip-del" onclick="event.stopPropagation();removeArtifact(${i})" title="删除">×</button>
     </div>`
   ).join('');
+}
+
+async function loadHomeDashboard() {
+  const taskList = document.getElementById('home-task-list');
+  if (!taskList) return;
+  try {
+    const [taskData, projectData] = await Promise.all([
+      fetch('/tasks').then(r => r.json()),
+      fetch('/api/remix/projects').then(r => r.json()),
+    ]);
+    const tasks = taskData.tasks || [];
+    const projects = projectData.projects || [];
+    document.getElementById('metric-tasks').textContent = tasks.length;
+    document.getElementById('metric-projects').textContent = projects.length;
+    document.getElementById('metric-artifacts').textContent = loadArtifacts().length;
+    document.getElementById('metric-capacity').textContent = projects[0]?.capacity || 0;
+    taskList.innerHTML = tasks.length ? tasks.slice(0, 5).map(task => {
+      const value = task.total ? Math.min(100, Math.round((task.done || 0) / task.total * 100)) : (task.status === 'done' ? 100 : 0);
+      return `<button class="home-task-row" onclick="switchView('tasks');loadTasks()">
+        <span class="task-type-icon">${task.type === 'script_gen' ? '稿' : '任'}</span>
+        <span class="task-main"><strong>${escHtml(task.title || task.type || '未命名任务')}</strong><small>${escHtml(task.type || '')} · ${escHtml(task.created_at || '')}</small></span>
+        <span class="task-progress"><i><b style="width:${value}%"></b></i><small>${value}%</small></span>
+        <span class="status-pill status-${escHtml(task.status || '')}">${statusText(task.status || '')}</span>
+      </button>`;
+    }).join('') : '<div class="empty-state compact">还没有任务，从上方快捷入口开始吧</div>';
+  } catch (error) {
+    taskList.innerHTML = '<div class="empty-state compact">暂时无法加载概览</div>';
+  }
+}
+
+function renderArtifactCenter() {
+  const root = document.getElementById('artifact-center-grid');
+  if (!root) return;
+  const list = loadArtifacts();
+  root.innerHTML = list.length ? list.map((artifact, index) => `<article class="artifact-file-card">
+    <div class="file-icon">XLSX</div>
+    <div><strong>${escHtml(artifact.name)}</strong><span>${STEP_LABELS[artifact.step] || artifact.step}</span><small>${new Date(artifact.ts).toLocaleString('zh-CN')}</small></div>
+    <button class="icon-more" onclick="downloadArtifact(${index})" title="下载">↓</button>
+  </article>`).join('') : '<div class="empty-state">暂无产物。完成文案流程后，生成文件会出现在这里。</div>';
+}
+
+function showToast(message, tone = 'info') {
+  let stack = document.getElementById('toast-stack');
+  if (!stack) {
+    stack = document.createElement('div');
+    stack.id = 'toast-stack';
+    stack.className = 'toast-stack';
+    document.body.appendChild(stack);
+  }
+  const toast = document.createElement('div');
+  toast.className = `toast toast-${tone}`;
+  toast.textContent = message;
+  stack.appendChild(toast);
+  setTimeout(() => toast.classList.add('show'), 10);
+  setTimeout(() => { toast.classList.remove('show'); setTimeout(() => toast.remove(), 220); }, 2800);
 }
 
 function artifactDragStart(e, idx) {
