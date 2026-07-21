@@ -303,6 +303,7 @@ function loadTasks() {
         const canDownload = t.out_path && ['done','partial'].includes(t.status);
         const canOpen = ['queued','running','packing','stopping'].includes(t.status);
         const isRemixFinal = t.type === 'remix_final';
+        const isSplitTask = ['split_prepare','split_export'].includes(t.type);
         return `<tr>
           <td>${escHtml(t.created_at || '')}</td>
           <td>${escHtml(t.user || '')}</td>
@@ -312,7 +313,7 @@ function loadTasks() {
           <td>${progress}</td>
           <td title="${escHtml(t.title || '')}">${escHtml(t.title || '-')}</td>
           <td>
-            ${canOpen ? `<button class="copy-btn" onclick="${isRemixFinal ? `openRemixTask('${t.id}')` : `resumeTask('${t.id}')`}">查看进度</button>` : ''}
+            ${canOpen ? `<button class="copy-btn" onclick="${isRemixFinal ? `openRemixTask('${t.id}')` : isSplitTask ? `openRemixSplitTask('${t.id}')` : `resumeTask('${t.id}')`}">查看进度</button>` : ''}
             ${canDownload ? `<button class="copy-btn" onclick="location.href='/download/${t.id}'">${isRemixFinal ? '下载 ZIP' : '下载'}</button>` : ''}
           </td>
         </tr>`;
@@ -323,7 +324,7 @@ function statusText(s) {
   return ({queued:'排队中', running:'处理中', packing:'打包中', stopping:'停止中', done:'已完成', partial:'部分完成', error:'失败'})[s] || s;
 }
 function taskTypeText(type) {
-  return ({extract:'文案提取', structure:'文案结构化', script_gen:'脚本生成', auto_edit:'自动剪辑', remix_final:'混剪成片'})[type] || type;
+  return ({extract:'文案提取', structure:'文案结构化', script_gen:'脚本生成', auto_edit:'自动剪辑', remix_final:'混剪成片', split_prepare:'画面拆分预处理', split_export:'画面拆分导出'})[type] || type;
 }
 async function openRemixTask(id) {
   try {
@@ -333,6 +334,17 @@ async function openRemixTask(id) {
     location.href = '/remix/projects/' + encodeURIComponent(data.batch.project_id);
   } catch (error) {
     alert('无法打开混剪项目：' + error.message);
+  }
+}
+async function openRemixSplitTask(id) {
+  try {
+    const response = await fetch('/api/remix/split-tasks/' + encodeURIComponent(id));
+    const data = await response.json();
+    if (!response.ok || !data.project_id || !data.split_project_id) throw new Error(data.error || '任务不存在');
+    const target = data.project_id ? `/remix/splitter?project_id=${encodeURIComponent(data.project_id)}` : '/remix/splitter';
+    location.href = `${target}${target.includes('?') ? '&' : '?'}split_project_id=${encodeURIComponent(data.split_project_id)}`;
+  } catch (error) {
+    alert('无法打开画面拆分项目：' + error.message);
   }
 }
 function resumeTask(id) {
@@ -1596,7 +1608,7 @@ function cancelAutoContinue() {
 
 // ── 产物库 ──
 const ARTIFACT_KEY = 'aihub_artifacts';
-const STEP_LABELS = { extract: '文案提取', analyze: '文案分析', structure: '结构化', script: '脚本生成', remix_final: '混剪成片' };
+const STEP_LABELS = { extract: '文案提取', analyze: '文案分析', structure: '结构化', script: '脚本生成', remix_final: '混剪成片', split_prepare: '画面拆分预处理', split_export: '画面拆分导出' };
 
 function loadArtifacts() {
   try { return JSON.parse(localStorage.getItem(ARTIFACT_KEY)) || []; }

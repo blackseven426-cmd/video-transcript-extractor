@@ -157,6 +157,7 @@
         <input class="mix-project-title" value="${escapeHtml(project.name)}" onchange="RemixWorkbench.renameProject(this.value)" aria-label="项目名称">
         <span class="project-meta">${slots.length} 个结构 · ${countClips()} 个片段 · ${spec.audio_assets.length} 条音轨</span>
         <span class="save-state ${state.saving ? 'saving' : ''}">${state.saving ? '保存中…' : '✓ 已保存'}</span>
+        <a class="btn-ghost" href="/remix/splitter?project_id=${encodeURIComponent(state.projectId)}">素材工作台</a>
         <button class="btn-ghost" onclick="RemixWorkbench.showSettings()">项目设置</button>
       </div>
       <div class="mix-workspace-grid editor-grid">
@@ -186,7 +187,7 @@
 
   function renderClipPool(slot) {
     const visible = slot.clip_assets.filter(clip => clip.name.toLowerCase().includes(state.clipQuery.toLowerCase()));
-    return `<div class="mix-panel-head clip-head"><div><p class="eyebrow">PACKAGED CLIPS</p><h3>${escapeHtml(slot.name)} · 素材库</h3></div><div class="clip-head-actions"><label class="compact-search">⌕<input placeholder="搜索素材" value="${escapeHtml(state.clipQuery)}" oninput="RemixWorkbench.searchClips(this.value)"></label><label class="btn-soft file-button">＋ 上传素材<input type="file" multiple accept="video/mp4,video/quicktime,video/webm" onchange="RemixWorkbench.uploadClips(this.files);this.value=''" hidden></label></div></div>
+    return `<div class="mix-panel-head clip-head"><div><p class="eyebrow">PACKAGED CLIPS</p><h3>${escapeHtml(slot.name)} · 素材库</h3></div><div class="clip-head-actions"><label class="compact-search">⌕<input placeholder="搜索素材" value="${escapeHtml(state.clipQuery)}" oninput="RemixWorkbench.searchClips(this.value)"></label><button class="btn-ghost" onclick="RemixWorkbench.showLibraryImport()">素材库</button><label class="btn-soft file-button">＋ 上传素材<input type="file" multiple accept="video/mp4,video/quicktime,video/webm" onchange="RemixWorkbench.uploadClips(this.files);this.value=''" hidden></label></div></div>
       <div class="slot-config-row editor-slot-config">
         <label>结构名称<input value="${escapeHtml(slot.name)}" onchange="RemixWorkbench.updateSlot('name',this.value)"></label>
         <label>剪辑模式<select onchange="RemixWorkbench.updateEditMode(this.value)"><option value="single" ${slot.edit_mode !== 'smart' ? 'selected' : ''}>单镜头</option><option value="smart" ${slot.edit_mode === 'smart' ? 'selected' : ''}>智能混剪</option></select></label>
@@ -344,6 +345,17 @@
   function startRender(){if(!state.selected.size)return toast('请先勾选满意的低清预览','error');startBatch('final',[...state.selected]);}
   function clearPlan(){state.plan=null;state.previewBatch=null;state.finalBatch=null;state.selected.clear();clearTimeout(state.pollTimer);}
 
+  async function showLibraryImport(){
+    try {
+      const data=await api('/api/remix/asset-structures');
+      const structures=data.structures||[];
+      showModal(`<div class="modal-head"><div><p class="eyebrow">ASSET STRUCTURES</p><h3>从素材结构库导入</h3></div><button onclick="RemixWorkbench.closeModal()">×</button></div><p class="modal-note">将一个已沉淀的素材结构中的所有片段导入当前结构「${escapeHtml(activeSlot()?.name||'')}」。重复素材会自动跳过。</p><div class="library-import-list">${structures.length?structures.map(item=>`<article><div><strong>${escapeHtml(item.name)}</strong><small>${item.clip_count} 个已导出片段</small></div><button class="btn-soft" ${item.clip_count?'':'disabled'} onclick="RemixWorkbench.importLibraryStructure('${item.id}')">导入</button></article>`).join(''):'<div class="empty-state compact">素材结构库为空。请先到素材工作台进行人工拆分和归档。</div>'}</div>`);
+    } catch(error){toast(error.message,'error');}
+  }
+  async function importLibraryStructure(structureId){
+    const slot=activeSlot(); if(!slot)return;
+    try {const data=await api(`/api/remix/projects/${state.projectId}/asset-structures/${structureId}/import`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({slot_id:slot.id})});state.project=normalizeProject(data.project);clearPlan();closeModal();render();toast(`已导入 ${data.imported} 个片段${data.skipped?`，跳过 ${data.skipped} 个重复项`:''}`,'success');}catch(error){toast(error.message,'error');}
+  }
   function showSettings(){const spec=state.project.spec,watermark=spec.watermark;const option=(value,label)=>`<option value="${value}" ${watermark.position===value?'selected':''}>${label}</option>`;const watermarkSource=watermark.asset_id?`<div class="watermark-file"><img src="${escapeHtml(watermark.url)}" alt="水印预览"><div><strong title="${escapeHtml(watermark.name)}">${escapeHtml(watermark.name)}</strong><small>将叠加到新生成的预览和高清成片</small></div><button type="button" class="btn-ghost" onclick="RemixWorkbench.deleteWatermark()">删除</button></div>`:`<label class="watermark-upload file-button"><input type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" onchange="RemixWorkbench.uploadWatermark(this.files);this.value=''" hidden><span>＋</span><strong>上传图片水印</strong><small>支持 PNG、JPG、WebP，推荐透明 PNG</small></label>`;showModal(`<div class="modal-head"><div><p class="eyebrow">PROJECT SETTINGS</p><h3>项目设置</h3></div><button onclick="RemixWorkbench.closeModal()">×</button></div><form onsubmit="RemixWorkbench.saveSettings(event)" class="modal-form"><div class="form-two"><label>画布比例<select name="canvas_ratio"><option ${spec.canvas_ratio==='9:16'?'selected':''}>9:16</option><option ${spec.canvas_ratio==='16:9'?'selected':''}>16:9</option><option ${spec.canvas_ratio==='1:1'?'selected':''}>1:1</option></select></label><label>输出分辨率<input name="resolution" value="${escapeHtml(spec.resolution||'1080x1920')}"></label></div><section class="watermark-settings"><div class="watermark-settings-head"><div><strong>图片水印</strong><small>项目级设置，只影响之后新生成的视频</small></div>${watermark.asset_id?`<label class="tiny-switch"><input name="watermark_enabled" type="checkbox" ${watermark.enabled?'checked':''}><i></i><span>${watermark.enabled?'已启用':'已停用'}</span></label>`:''}</div>${watermarkSource}${watermark.asset_id?`<div class="form-two watermark-controls"><label>位置<select name="watermark_position">${option('top_left','左上')}${option('top_right','右上')}${option('bottom_left','左下')}${option('bottom_right','右下')}${option('center','居中')}</select></label><label>大小<input name="watermark_scale" type="range" min="5" max="60" value="${Math.round(watermark.scale*100)}"><small>${Math.round(watermark.scale*100)}% 画布宽度</small></label><label>透明度<input name="watermark_opacity" type="range" min="5" max="100" value="${Math.round(watermark.opacity*100)}"><small>${Math.round(watermark.opacity*100)}%</small></label></div>`:''}</section><p class="modal-note">当前音频模式：${spec.audio_type==='bgm_global'?'全局单 BGM':'多段 BGM 时间线'}。可在工作台右侧随时切换。</p><label>项目备注<textarea name="notes" rows="3">${escapeHtml(spec.notes||'')}</textarea></label><div class="modal-actions"><button type="button" class="btn-ghost" onclick="RemixWorkbench.closeModal()">取消</button><button class="btn-primary">保存设置</button></div></form>`);}
   function showModal(content){closeModal();const modal=document.createElement('div');modal.id='remix-modal';modal.className='modal-backdrop';modal.innerHTML=`<div class="app-modal">${content}</div>`;modal.addEventListener('click',event=>{if(event.target===modal)closeModal();});document.body.appendChild(modal);}
   function closeModal(){document.getElementById('remix-modal')?.remove();}
@@ -353,6 +365,6 @@
   function formatSize(bytes){if(!bytes)return'—';return bytes>1048576?`${(bytes/1048576).toFixed(1)} MB`:`${Math.ceil(bytes/1024)} KB`;}
   function formatDuration(seconds){if(!seconds)return'—';const value=Math.round(seconds);return `${Math.floor(value/60)}:${String(value%60).padStart(2,'0')}`;}
 
-  window.RemixWorkbench={open,save,renameProject,selectSlot,searchClips,addSlot,importSlot,removeSlot,updateSlot,updateEditMode,updateShotCount,updateSpec,updateAudioMode,dragStart,dropSlot,uploadClips,uploadAudio,uploadWatermark,updateAsset,updateAudioRange,deleteAsset,deleteWatermark,toggleAudio,plan,toggleSelection,setPreviewSort,setPreviewTagFilter,setReviewTag,startRender,showSettings,closeModal,saveSettings};
+  window.RemixWorkbench={open,save,renameProject,selectSlot,searchClips,addSlot,importSlot,removeSlot,updateSlot,updateEditMode,updateShotCount,updateSpec,updateAudioMode,dragStart,dropSlot,uploadClips,uploadAudio,uploadWatermark,updateAsset,updateAudioRange,deleteAsset,deleteWatermark,toggleAudio,plan,toggleSelection,setPreviewSort,setPreviewTagFilter,setReviewTag,startRender,showLibraryImport,importLibraryStructure,showSettings,closeModal,saveSettings};
   window.addEventListener('DOMContentLoaded',open);
 })();

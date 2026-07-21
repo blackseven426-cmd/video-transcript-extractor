@@ -295,7 +295,23 @@ Sheet 名会作为“产品”名称。多 Sheet 文件可以在页面中选择�
 
 素材卡片采用紧凑预览，支持启用、停用、调节音量和删除。删除素材或 BGM 会同时移除服务器本地文件，操作前应确认不再需要。
 
-### 2. 配置 BGM 组合
+### 2. 素材工作台：从成片拆分可复用片段
+
+“素材工作台”是独立于混剪项目的素材准备页面（`/remix/splitter`）。它用于把已经剪辑好的成片沉淀为可复用的包装片段，正确流程是：
+
+```text
+批量导入源成片 → 逐条预处理代理视频和缩略图 → 人工逐帧打点 → 精确导出片段 → 保存到素材结构 → 导入混剪项目的对应结构
+```
+
+- 一次可选择多条 MP4、MOV 或 WebM；预处理在全局队列中串行执行，避免多个 FFmpeg 转码同时占满 CPU；
+- 大型人工拆分时间轴支持点击/拖动定位、逐帧前后调整、快捷键 `←`/`→`、`M` 打点和删除/微调正式切点；旁边的小型视频预览只用于核对当前帧；
+- 正式切点完全由人工确认，系统不会使用 AI 自动判断片段属于哪个结构；
+- 导出会按人工帧边界重新编码，保证切点精确，并默认保留片段原声；
+- 每个已导出片段均可直接点击“保存到结构”；也可多选后批量保存。保存弹窗可选择已有素材结构，或当场新建“钩子、卖点、产品展示”等结构；
+- 素材结构不绑定单一混剪项目。后续在混剪项目的素材库中选择结构库素材池，即可导入到指定结构并参与排列组合；
+- 预处理失败时源文件会保留，可在工作台点击“重试预处理”。任务会显示 FFmpeg 的具体错误尾部，方便排查编码、磁盘或文件问题。
+
+### 3. 配置 BGM 组合
 
 独立音轨池支持上传多条 BGM，每条音轨都可以启用、停用、试听、调节音量或删除。当前提供两种模式：
 
@@ -304,7 +320,7 @@ Sheet 名会作为“产品”名称。多 Sheet 文件可以在页面中选择�
 
 视频组合数会与 BGM 候选组合数相乘。例如画面有 10 种组合、全局 BGM 有 5 条，则唯一组合上限为 50。保留原声的结构遇到 BGM 时会按各自设置的音量正常混合，不会自动压低 BGM；界面不提供重复的全局音量或结构段 BGM 音量。
 
-### 3. 预生成、打标和批量成片
+### 4. 预生成、打标和批量成片
 
 设置目标数量和随机种子后，点击预生成会完成以下流程：
 
@@ -322,7 +338,7 @@ Sheet 名会作为“产品”名称。多 Sheet 文件可以在页面中选择�
 
 混剪渲染当前使用 FFmpeg 的 `libx264` 编码，因此主要消耗 CPU；素材分辨率、总时长、镜头数量、输出分辨率、FPS、并行任务和磁盘读写速度都会影响生成时间。
 
-### 4. 我的任务与产物中心
+### 5. 我的任务与产物中心
 
 点击“生成选中高清成片”时，系统会按高清批次在“我的任务”中创建一条“混剪成片”任务。任务依次显示排队中、处理中、打包中和已完成状态，并以 `已完成数/总数` 展示进度。
 
@@ -363,6 +379,7 @@ ZIP 使用封装方式集中交付多个 MP4。视频文件本身已经压缩，
 | `PRODUCT_PROFILES_FILE` | 产品信息卡 JSON | `data/product_profiles.json` |
 | `REMIX_MEDIA_DIR` | 混剪项目原始视频和 BGM 目录 | `data/remix_media/` |
 | `REMIX_OUTPUT_DIR` | 混剪低清预览和高清成片目录 | `data/remix_outputs/` |
+| `REMIX_SPLIT_DIR` | 素材工作台的源成片、代理视频、缩略图与拆分片段目录 | `data/remix_splits/` |
 | `CAPCUT_MATE_URL` | 历史自动剪辑的 CapCut Mate 地址 | `http://localhost:30000` |
 | `EDIT_ASSETS_DIR` | 历史自动剪辑素材和 TTS 目录 | `uploads/edit_assets/` |
 | `TTS_DEFAULT_VOICE` | 历史自动剪辑默认 Edge TTS 声音 | `zh-CN-XiaoxiaoNeural` |
@@ -372,6 +389,7 @@ ZIP 使用封装方式集中交付多个 MP4。视频文件本身已经压缩，
 - `platform.db` 保存任务元数据，不保存实时进度队列。
 - 提取结果和中间产物保存在 `data/jobs/`；网页上传文件和部分分析结果保存在 `uploads/`。
 - 混剪项目配置、计划、渲染批次和高清任务记录保存在 `platform.db`，原素材与音轨保存在 `data/remix_media/`，预览、单条高清成片和批次 ZIP 保存在 `data/remix_outputs/`。
+- 素材工作台的源成片、代理视频、时间轴缩略图和精确导出的片段保存在 `data/remix_splits/`；一个片段归入多个素材结构时只引用同一文件，不重复复制。
 - F2 可能生成 `douyin_users.db`、`douyin_videos.db` 和 `logs/` 下的下载日志。
 - `data/product_profiles.json` 保存产品信息卡。
 - 抖音 Cookie、账号文件、数据库、日志和任务产物均可能包含敏感或大体积数据，已通过 `.gitignore` 排除。
@@ -380,7 +398,7 @@ ZIP 使用封装方式集中交付多个 MP4。视频文件本身已经压缩，
 - 一个高清生成批次对应一条“混剪成片”任务和一个 ZIP，任务下载与产物中心共用同一个 ZIP 文件，不重复占用磁盘。
 - 提取任务使用单队列串行调度；结构化、脚本生成和混剪渲染使用后台线程。单个混剪项目同一时间只允许一个渲染批次运行。
 
-建议定期备份 `platform.db`、`platform_users.json` 和 `data/product_profiles.json`，并根据磁盘空间清理 `data/jobs/`、`data/remix_media/`、`data/remix_outputs/`、`uploads/` 和 `logs/`。优先通过混剪工作台删除素材，以免数据库仍引用已手动删除的文件。
+建议定期备份 `platform.db`、`platform_users.json` 和 `data/product_profiles.json`，并根据磁盘空间清理 `data/jobs/`、`data/remix_media/`、`data/remix_outputs/`、`data/remix_splits/`、`uploads/` 和 `logs/`。优先通过工作台删除素材，以免数据库仍引用已手动删除的文件。
 
 ## 目录结构
 
@@ -399,7 +417,7 @@ routes/
   analyze_routes.py          文案分析和 AI 总结
   structure_routes.py        结构化、模板和训练集导出
   script_routes.py           素材解析、产品信息卡和脚本生成
-  remix_routes.py            混剪项目、素材、组合计划、打标、渲染任务和产物接口
+  remix_routes.py            混剪项目、素材工作台、组合计划、打标、渲染任务和产物接口
   edit_routes.py             历史自动剪辑兼容接口
   upload_routes.py           Excel/案例库上传与统计
   cookie_routes.py           抖音 Cookie 文件和扩展接收
@@ -417,6 +435,7 @@ services/
   remix/planner.py           视频与 BGM 唯一组合规划、差异度评分
   remix/renderer.py          FFmpeg 预览/高清渲染与高清批次 ZIP 打包
   remix/media_probe.py       视频和音频元数据探测
+  remix/splitter.py          成片代理预处理、时间轴缩略图和人工切点精确导出
   tts_edge.py                历史 Edge TTS 封装
   auto_edit.py               历史剪映草稿编排
 
@@ -424,10 +443,12 @@ web/                         原生 HTML/CSS/JavaScript 前端
   remix-list.html/js         混剪项目列表
   remix-project.html         独立混剪编辑页
   remix.js                   混剪编辑器交互
+  remix-splitter.html/js     独立素材工作台与人工画面拆分交互
 data/product_profiles.json   产品信息卡
 data/jobs/                   任务输入、封面和结果
 data/remix_media/            混剪原始视频和 BGM，不随仓库提交
 data/remix_outputs/          混剪预览和高清成片，不随仓库提交
+data/remix_splits/           源成片、代理、缩略图与拆分片段，不随仓库提交
 uploads/                     网页上传与部分中间结果
 AsrTools/                    独立 ASR 工具源码，不随主仓库提交
 douyin-cookie-extension/     可选的 Chrome Cookie 同步扩展
@@ -497,6 +518,13 @@ ffprobe -version
 
 当前渲染使用 CPU 进行 H.264 编码。可以先减少预生成数量和智能混剪镜头数完成筛选，再只对满意组合生成高清成片。部署机器的 CPU 性能、素材时长与分辨率、目标分辨率、磁盘速度都会影响耗时。
 
+### 素材工作台批量预处理失败
+
+- 打开失败的源成片，查看页面显示的 FFmpeg 错误尾部，再点击“重试预处理”；不必重新上传；
+- 批量源成片会逐条预处理。等待前序视频完成期间，后续任务会显示为等待状态；
+- 检查磁盘剩余空间、源文件是否能在本机播放，以及 `ffmpeg -version` 是否可用；
+- 新代码生效前需要重启 AI HUB；重启后再重试此前失败的源成片。
+
 ### 高清成片和 ZIP 在哪里
 
 - 单条高清 MP4：混剪工作台对应组合卡片中的“下载高清成片”；
@@ -525,7 +553,7 @@ ffprobe -version
 
 ## 测试
 
-混剪组合、接口、打标持久化、FFmpeg 渲染、高清任务同步和 ZIP 产物的聚焦测试：
+混剪组合、画面拆分、接口、打标持久化、FFmpeg 渲染、高清任务同步和 ZIP 产物的聚焦测试：
 
 ```bash
 python3 -m unittest tests.test_remix -v

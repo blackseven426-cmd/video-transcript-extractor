@@ -11,17 +11,19 @@ from datetime import datetime
 
 from flask import Blueprint, jsonify, request, send_file, send_from_directory, session
 
-from config import REMIX_MEDIA_DIR, REMIX_OUTPUT_DIR
+from config import REMIX_MEDIA_DIR, REMIX_OUTPUT_DIR, REMIX_SPLIT_DIR
 from db import db_conn
 from services.remix.media_probe import probe_image, probe_media
 from services.remix.planner import build_plan, calculate_capacity, score_video_differences
 from services.remix.renderer import run_render_batch
+from services.remix.splitter import export_split_clips, prepare_split_batch, prepare_split_project
 
 
 remix_bp = Blueprint("remix_bp", __name__)
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm"}
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".flac"}
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+SPLIT_LIBRARY_OWNER = "__asset_library__"
 
 
 def _now():
@@ -38,6 +40,146 @@ def _media_dir(user, project_id):
 
 def _output_dir(user, project_id, batch_id):
     return os.path.join(REMIX_OUTPUT_DIR, _safe_component(user), project_id, batch_id)
+
+
+def _split_project_dir(user, project_id, split_project_id):
+    owner = project_id or SPLIT_LIBRARY_OWNER
+    return os.path.join(REMIX_SPLIT_DIR, _safe_component(user), _safe_component(owner), split_project_id)
+
+
+def _split_project_row(split_project_id):
+    with db_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM split_projects WHERE id=? AND user=?",
+            (split_project_id, session["user"]),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def _split_boundaries(row, markers):
+    fps = max(1.0, float(row.get("fps") or 30))
+    final_frame = max(1, round(float(row.get("duration") or 0) * fps))
+    frames = [0, *[int(marker["frame_number"]) for marker in markers], final_frame]
+    return [(frames[index], frames[index + 1]) for index in range(len(frames) - 1) if frames[index + 1] > frames[index]]
+
+
+def _timecode(seconds, fps):
+    seconds = max(0.0, float(seconds))
+    whole = int(seconds)
+    frame = min(max(0, int(round((seconds - whole) * fps))), max(0, int(fps) - 1))
+    return f"{whole // 3600:02d}:{whole % 3600 // 60:02d}:{whole % 60:02d}:{frame:02d}"
+
+
+def _serialize_split_project(row):
+    data = dict(row)
+    try:
+        thumbnails = json.loads(data.pop("thumbnails_json") or "[]")
+    except json.JSONDecodeError:
+        thumbnails = []
+    with db_conn() as conn:
+        markers = [dict(item) for item in conn.execute(
+            "SELECT * FROM split_markers WHERE split_project_id=? AND user=? ORDER BY frame_number",
+            (data["id"], data["user"]),
+        ).fetchall()]
+        clips = [dict(item) for item in conn.execute(
+            "SELECT c.*,COUNT(DISTINCT r.id) AS ref_count,COUNT(DISTINCT a.id) AS structure_count FROM split_clips c "
+            "LEFT JOIN split_clip_refs r ON r.split_clip_id=c.id "
+            "LEFT JOIN remix_asset_structure_clips a ON a.split_clip_id=c.id "
+            "WHERE c.split_project_id=? AND c.user=? GROUP BY c.id ORDER BY c.start_frame",
+            (data["id"], data["user"]),
+        ).fetchall()]
+        prepare_task = conn.execute(
+            "SELECT id,status,error FROM tasks WHERE user=? AND type='split_prepare' AND input_path=? "
+            "ORDER BY created_at DESC LIMIT 1",
+            (data["user"], data["source_path"]),
+        ).fetchone()
+    data["proxy_url"] = f"/api/remix/split-projects/{data['id']}/proxy" if data.get("proxy_path") else None
+    data["thumbnails"] = [
+        {"time": item.get("time", 0), "url": f"/api/remix/split-projects/{data['id']}/thumbnails/{index}"}
+        for index, item in enumerate(thumbnails)
+    ]
+    data["markers"] = markers
+    data["clips"] = [{
+        **clip,
+        "url": f"/api/remix/split-clips/{clip['id']}/file" if clip.get("status") == "done" else None,
+        "start_timecode": _timecode(clip["start_seconds"], data.get("fps") or 30),
+        "end_timecode": _timecode(clip["end_seconds"], data.get("fps") or 30),
+    } for clip in clips]
+    data["library_owned"] = data.get("mix_project_id") == SPLIT_LIBRARY_OWNER
+    data["prepare_task"] = dict(prepare_task) if prepare_task else None
+    data["segments"] = [{
+        "start_frame": start_frame,
+        "end_frame": end_frame,
+        "start_seconds": round(start_frame / max(1.0, float(data.get("fps") or 30)), 6),
+        "end_seconds": round(end_frame / max(1.0, float(data.get("fps") or 30)), 6),
+    } for start_frame, end_frame in _split_boundaries(data, markers)]
+    return data
+
+
+def _serialize_asset_structures(rows):
+    structures = []
+    with db_conn() as conn:
+        for row in rows:
+            data = dict(row)
+            clips = [dict(item) for item in conn.execute(
+                "SELECT c.id,c.name,c.duration,c.status,c.stored_path "
+                "FROM remix_asset_structure_clips a JOIN split_clips c ON c.id=a.split_clip_id "
+                "WHERE a.structure_id=? AND a.user=? ORDER BY a.created_at DESC",
+                (data["id"], data["user"]),
+            ).fetchall()]
+            data["clip_count"] = len(clips)
+            data["clips"] = [{
+                **clip,
+                "url": f"/api/remix/split-clips/{clip['id']}/file" if clip.get("status") == "done" else None,
+            } for clip in clips]
+            structures.append(data)
+    return structures
+
+
+def _create_split_projects(files, source_project_id=None):
+    if not files:
+        raise ValueError("请选择至少一条源成片")
+    created, jobs = [], []
+    owner_id = source_project_id or SPLIT_LIBRARY_OWNER
+    for uploaded in files:
+        source_name = os.path.basename(uploaded.filename or "")
+        extension = os.path.splitext(source_name)[1].lower()
+        if extension not in VIDEO_EXTENSIONS:
+            raise ValueError(f"源成片仅支持 MP4、MOV、WebM：{source_name or '未命名文件'}")
+        split_project_id = uuid.uuid4().hex
+        workspace = _split_project_dir(session["user"], owner_id, split_project_id)
+        source_path = os.path.join(workspace, f"source{extension}")
+        os.makedirs(workspace, exist_ok=True)
+        try:
+            uploaded.save(source_path)
+            metadata = probe_media(source_path)
+            if not metadata["has_video"]:
+                raise ValueError("文件不是可用视频")
+        except Exception as exc:
+            shutil.rmtree(workspace, ignore_errors=True)
+            raise ValueError(f"{source_name} 检测失败：{exc}") from exc
+        now, task_id = _now(), uuid.uuid4().hex
+        name = os.path.splitext(source_name)[0].strip()[:80] or "未命名拆分项目"
+        proxy_path = os.path.join(workspace, "proxy.mp4")
+        with db_conn() as conn:
+            conn.execute(
+                "INSERT INTO split_projects(id,mix_project_id,user,name,source_name,source_path,status,duration,width,height,fps,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (split_project_id, owner_id, session["user"], name, source_name, source_path, "preparing",
+                 metadata["duration"], metadata["width"], metadata["height"], metadata["fps"] or 30, now, now),
+            )
+            conn.execute(
+                "INSERT INTO tasks(id,user,type,title,source_type,status,created_at,updated_at,total,done,input_path,job_dir) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (task_id, session["user"], "split_prepare", f"画面拆分预处理｜{name}", "素材工作台", "queued", now, now, 1, 0, source_path, workspace),
+            )
+        created_item = _serialize_split_project(_split_project_row(split_project_id))
+        created_item["task_id"] = task_id
+        created.append(created_item)
+        jobs.append({"split_project_id": split_project_id, "task_id": task_id, "proxy_path": proxy_path,
+                     "thumbnails_dir": os.path.join(workspace, "thumbnails")})
+    threading.Thread(target=prepare_split_batch, args=(jobs,), daemon=True).start()
+    return created
 
 
 def _default_spec():
@@ -101,6 +243,82 @@ def remix_editor_page(project_id):
     )
 
 
+@remix_bp.route("/remix/projects/<project_id>/splitter")
+def remix_splitter_page(project_id):
+    return send_from_directory(
+        os.path.join(os.path.dirname(os.path.dirname(__file__)), "web"),
+        "remix-splitter.html",
+    )
+
+
+@remix_bp.route("/remix/splitter")
+def remix_asset_workbench_page():
+    return send_from_directory(
+        os.path.join(os.path.dirname(os.path.dirname(__file__)), "web"),
+        "remix-splitter.html",
+    )
+
+
+@remix_bp.route("/api/remix/asset-structures", methods=["GET", "POST"])
+def remix_asset_structures():
+    if request.method == "GET":
+        with db_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM remix_asset_structures WHERE user=? ORDER BY updated_at DESC,created_at DESC",
+                (session["user"],),
+            ).fetchall()
+        return jsonify({"structures": _serialize_asset_structures(rows)})
+    name = str((request.get_json(silent=True) or {}).get("name") or "").strip()[:80]
+    if not name:
+        return jsonify({"error": "请输入素材结构名称"}), 400
+    structure_id, now = uuid.uuid4().hex, _now()
+    try:
+        with db_conn() as conn:
+            conn.execute(
+                "INSERT INTO remix_asset_structures(id,user,name,created_at,updated_at) VALUES(?,?,?,?,?)",
+                (structure_id, session["user"], name, now, now),
+            )
+    except Exception:
+        return jsonify({"error": "已存在同名素材结构"}), 409
+    with db_conn() as conn:
+        row = conn.execute("SELECT * FROM remix_asset_structures WHERE id=?", (structure_id,)).fetchone()
+    return jsonify({"structure": _serialize_asset_structures([row])[0]}), 201
+
+
+@remix_bp.route("/api/remix/asset-structures/<structure_id>", methods=["DELETE"])
+def remix_asset_structure(structure_id):
+    with db_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM remix_asset_structures WHERE id=? AND user=?", (structure_id, session["user"])
+        ).fetchone()
+        if not row:
+            return jsonify({"error": "素材结构不存在或无权访问"}), 404
+        ref_count = conn.execute(
+            "SELECT COUNT(*) FROM remix_asset_structure_clips WHERE structure_id=?", (structure_id,)
+        ).fetchone()[0]
+        conn.execute("DELETE FROM remix_asset_structure_clips WHERE structure_id=?", (structure_id,))
+        conn.execute("DELETE FROM remix_asset_structures WHERE id=? AND user=?", (structure_id, session["user"]))
+    return jsonify({"ok": True, "removed_clips": ref_count})
+
+
+@remix_bp.route("/api/remix/split-projects", methods=["GET", "POST"])
+def remix_library_split_projects():
+    if request.method == "GET":
+        with db_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM split_projects WHERE user=? ORDER BY created_at DESC", (session["user"],)
+            ).fetchall()
+        return jsonify({"split_projects": [_serialize_split_project(row) for row in rows]})
+    files = [item for item in request.files.getlist("sources") if item and item.filename]
+    if not files:
+        files = [item for item in request.files.getlist("source") if item and item.filename]
+    try:
+        created = _create_split_projects(files)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"split_projects": created, "queued": len(created)}), 202
+
+
 @remix_bp.route("/api/remix/projects", methods=["GET"])
 def remix_projects():
     with db_conn() as conn:
@@ -141,14 +359,31 @@ def remix_project(project_id):
                 "SELECT id FROM mix_render_batches WHERE project_id=? AND user=?",
                 (project_id, session["user"]),
             ).fetchall()]
-            media_paths = [item["stored_path"] for item in conn.execute(
-                "SELECT stored_path FROM mix_media WHERE project_id=? AND user=?",
+            media_rows = [dict(item) for item in conn.execute(
+                "SELECT id,stored_path,split_clip_id FROM mix_media WHERE project_id=? AND user=?",
                 (project_id, session["user"]),
             ).fetchall()]
             output_paths = [item["file_path"] for item in conn.execute(
                 "SELECT file_path FROM mix_outputs WHERE project_id=? AND user=? AND file_path IS NOT NULL",
                 (project_id, session["user"]),
             ).fetchall()]
+            split_rows = [dict(item) for item in conn.execute(
+                "SELECT id,source_path,proxy_path FROM split_projects WHERE mix_project_id=? AND user=?",
+                (project_id, session["user"]),
+            ).fetchall()]
+            split_ids = [item["id"] for item in split_rows]
+            split_paths = []
+            if split_ids:
+                placeholders = ",".join("?" for _ in split_ids)
+                split_paths = [item["stored_path"] for item in conn.execute(
+                    f"SELECT stored_path FROM split_clips WHERE split_project_id IN ({placeholders}) AND user=?",
+                    [*split_ids, session["user"]],
+                ).fetchall()]
+                conn.execute(f"DELETE FROM split_clip_refs WHERE split_clip_id IN (SELECT id FROM split_clips WHERE split_project_id IN ({placeholders}))", split_ids)
+                conn.execute(f"DELETE FROM remix_asset_structure_clips WHERE split_clip_id IN (SELECT id FROM split_clips WHERE split_project_id IN ({placeholders}))", split_ids)
+                conn.execute(f"DELETE FROM split_clips WHERE split_project_id IN ({placeholders})", split_ids)
+                conn.execute(f"DELETE FROM split_markers WHERE split_project_id IN ({placeholders})", split_ids)
+                conn.execute(f"DELETE FROM split_projects WHERE id IN ({placeholders})", split_ids)
             conn.execute("DELETE FROM mix_outputs WHERE project_id=? AND user=?", (project_id, session["user"]))
             conn.execute("DELETE FROM mix_render_batches WHERE project_id=? AND user=?", (project_id, session["user"]))
             conn.execute("DELETE FROM mix_plans WHERE project_id=? AND user=?", (project_id, session["user"]))
@@ -160,11 +395,12 @@ def remix_project(project_id):
                     f"UPDATE tasks SET out_path=NULL WHERE type='remix_final' AND id IN ({placeholders})",
                     batch_ids,
                 )
-        for path in [*media_paths, *output_paths]:
+        for path in [*[item["stored_path"] for item in media_rows if not item.get("split_clip_id")], *output_paths, *split_paths]:
             if path and os.path.isfile(path):
                 os.remove(path)
         shutil.rmtree(_media_dir(session["user"], project_id), ignore_errors=True)
         shutil.rmtree(os.path.join(REMIX_OUTPUT_DIR, _safe_component(session["user"]), project_id), ignore_errors=True)
+        shutil.rmtree(os.path.join(REMIX_SPLIT_DIR, _safe_component(session["user"]), project_id), ignore_errors=True)
         return jsonify({"ok": True})
 
     data = request.get_json(silent=True) or {}
@@ -339,11 +575,16 @@ def remix_delete_media(project_id, asset_id):
             slot["clip_assets"] = [item for item in slot.get("clip_assets", []) if item.get("id") != asset_id]
     with db_conn() as conn:
         conn.execute("DELETE FROM mix_media WHERE id=? AND project_id=? AND user=?", (asset_id, project_id, session["user"]))
+        if row["split_clip_id"]:
+            conn.execute(
+                "DELETE FROM split_clip_refs WHERE mix_media_id=? AND user=?",
+                (asset_id, session["user"]),
+            )
         conn.execute(
             "UPDATE mix_projects SET spec_json=?,updated_at=? WHERE id=? AND user=?",
             (json.dumps(spec, ensure_ascii=False), _now(), project_id, session["user"]),
         )
-    if os.path.isfile(row["stored_path"]):
+    if not row["split_clip_id"] and os.path.isfile(row["stored_path"]):
         os.remove(row["stored_path"])
     return jsonify({"ok": True, "project": _serialize_project(_project_row(project_id))})
 
@@ -360,7 +601,7 @@ def remix_delete_slot(project_id, slot_id):
     asset_ids = [item.get("id") for item in slot.get("clip_assets", []) if item.get("id")]
     with db_conn() as conn:
         rows = conn.execute(
-            "SELECT stored_path FROM mix_media WHERE project_id=? AND user=? AND slot_id=?",
+            "SELECT id,stored_path,split_clip_id FROM mix_media WHERE project_id=? AND user=? AND slot_id=?",
             (project_id, session["user"], slot_id),
         ).fetchall()
         conn.execute(
@@ -373,9 +614,437 @@ def remix_delete_slot(project_id, slot_id):
             (json.dumps(spec, ensure_ascii=False), _now(), project_id, session["user"]),
         )
     for row in rows:
-        if os.path.isfile(row["stored_path"]):
+        if row["split_clip_id"]:
+            with db_conn() as conn:
+                conn.execute("DELETE FROM split_clip_refs WHERE mix_media_id=? AND user=?", (row["id"], session["user"]))
+        elif os.path.isfile(row["stored_path"]):
             os.remove(row["stored_path"])
     return jsonify({"ok": True, "deleted_assets": len(asset_ids), "project": _serialize_project(_project_row(project_id))})
+
+
+@remix_bp.route("/api/remix/projects/<project_id>/split-projects", methods=["GET", "POST"])
+def remix_split_projects(project_id):
+    project = _project_row(project_id)
+    if not project:
+        return jsonify({"error": "混剪项目不存在或无权访问"}), 404
+    if request.method == "GET":
+        with db_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM split_projects WHERE mix_project_id=? AND user=? ORDER BY created_at DESC",
+                (project_id, session["user"]),
+            ).fetchall()
+        return jsonify({"split_projects": [_serialize_split_project(row) for row in rows]})
+
+    files = [item for item in request.files.getlist("sources") if item and item.filename]
+    if not files:
+        files = [item for item in request.files.getlist("source") if item and item.filename]
+    try:
+        created = _create_split_projects(files, project_id)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"split_project": created[0], "split_projects": created, "task_id": created[0]["task_id"], "queued": len(created)}), 202
+
+
+@remix_bp.route("/api/remix/split-projects/<split_project_id>", methods=["GET", "DELETE"])
+def remix_split_project(split_project_id):
+    split_project = _split_project_row(split_project_id)
+    if not split_project:
+        return jsonify({"error": "拆分项目不存在或无权访问"}), 404
+    if request.method == "GET":
+        return jsonify({"split_project": _serialize_split_project(split_project)})
+    with db_conn() as conn:
+        refs = conn.execute(
+            "SELECT COUNT(*) FROM split_clip_refs WHERE split_clip_id IN (SELECT id FROM split_clips WHERE split_project_id=?)",
+            (split_project_id,),
+        ).fetchone()[0] + conn.execute(
+            "SELECT COUNT(*) FROM remix_asset_structure_clips WHERE split_clip_id IN (SELECT id FROM split_clips WHERE split_project_id=?)",
+            (split_project_id,),
+        ).fetchone()[0]
+        if refs:
+            return jsonify({"error": "仍有片段被结构素材池引用，先解除引用后才能删除"}), 409
+        conn.execute("DELETE FROM split_clip_refs WHERE split_clip_id IN (SELECT id FROM split_clips WHERE split_project_id=?)", (split_project_id,))
+        conn.execute("DELETE FROM split_clips WHERE split_project_id=?", (split_project_id,))
+        conn.execute("DELETE FROM split_markers WHERE split_project_id=?", (split_project_id,))
+        conn.execute("DELETE FROM split_projects WHERE id=? AND user=?", (split_project_id, session["user"]))
+    shutil.rmtree(_split_project_dir(session["user"], split_project["mix_project_id"], split_project_id), ignore_errors=True)
+    return jsonify({"ok": True})
+
+
+@remix_bp.route("/api/remix/split-projects/<split_project_id>/retry", methods=["POST"])
+def remix_retry_split_prepare(split_project_id):
+    split_project = _split_project_row(split_project_id)
+    if not split_project:
+        return jsonify({"error": "拆分项目不存在或无权访问"}), 404
+    if split_project["status"] != "error":
+        return jsonify({"error": "仅预处理失败的源成片可以重试"}), 409
+    with db_conn() as conn:
+        running = conn.execute(
+            "SELECT id FROM tasks WHERE user=? AND type='split_prepare' AND input_path=? AND status IN ('queued','running')",
+            (session["user"], split_project["source_path"]),
+        ).fetchone()
+        if running:
+            return jsonify({"error": "该源成片已有预处理任务进行中", "task_id": running["id"]}), 409
+    workspace = _split_project_dir(session["user"], split_project["mix_project_id"], split_project_id)
+    proxy_path = os.path.join(workspace, "proxy.mp4")
+    thumbnails_dir = os.path.join(workspace, "thumbnails")
+    task_id, now = uuid.uuid4().hex, _now()
+    with db_conn() as conn:
+        conn.execute(
+            "UPDATE split_projects SET status='preparing',error=NULL,proxy_path=NULL,thumbnails_json='[]',updated_at=? WHERE id=? AND user=?",
+            (now, split_project_id, session["user"]),
+        )
+        conn.execute(
+            "INSERT INTO tasks(id,user,type,title,source_type,status,created_at,updated_at,total,done,input_path,job_dir) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (task_id, session["user"], "split_prepare", f"画面拆分预处理重试｜{split_project['name']}", "素材工作台", "queued", now, now, 1, 0, split_project["source_path"], workspace),
+        )
+    threading.Thread(
+        target=prepare_split_batch,
+        args=([{"split_project_id": split_project_id, "task_id": task_id, "proxy_path": proxy_path, "thumbnails_dir": thumbnails_dir}],),
+        daemon=True,
+    ).start()
+    return jsonify({"task_id": task_id, "split_project": _serialize_split_project(_split_project_row(split_project_id))}), 202
+
+
+@remix_bp.route("/api/remix/split-projects/<split_project_id>/proxy")
+def remix_split_proxy(split_project_id):
+    split_project = _split_project_row(split_project_id)
+    if not split_project or not split_project.get("proxy_path") or not os.path.isfile(split_project["proxy_path"]):
+        return jsonify({"error": "代理视频尚未准备完成"}), 404
+    return send_file(split_project["proxy_path"], conditional=True)
+
+
+@remix_bp.route("/api/remix/split-projects/<split_project_id>/thumbnails/<int:index>")
+def remix_split_thumbnail(split_project_id, index):
+    split_project = _split_project_row(split_project_id)
+    if not split_project:
+        return jsonify({"error": "拆分项目不存在或无权访问"}), 404
+    try:
+        thumbnails = json.loads(split_project.get("thumbnails_json") or "[]")
+        path = thumbnails[index]["path"]
+    except (IndexError, KeyError, TypeError, json.JSONDecodeError):
+        return jsonify({"error": "缩略图不存在"}), 404
+    if not os.path.isfile(path):
+        return jsonify({"error": "缩略图不存在"}), 404
+    return send_file(path, conditional=True)
+
+
+@remix_bp.route("/api/remix/split-projects/<split_project_id>/markers", methods=["POST"])
+def remix_create_split_marker(split_project_id):
+    split_project = _split_project_row(split_project_id)
+    if not split_project:
+        return jsonify({"error": "拆分项目不存在或无权访问"}), 404
+    if split_project["status"] != "ready":
+        return jsonify({"error": "代理视频尚未准备完成"}), 409
+    data = request.get_json(silent=True) or {}
+    try:
+        seconds = float(data.get("time_seconds"))
+        fps = max(1.0, float(split_project.get("fps") or 30))
+        frame = int(round(seconds * fps))
+        final_frame = int(round(float(split_project["duration"]) * fps))
+    except (TypeError, ValueError):
+        return jsonify({"error": "切点时间无效"}), 400
+    if frame <= 0 or frame >= final_frame:
+        return jsonify({"error": "首尾边界固定，无需重复打点"}), 400
+    marker_id = uuid.uuid4().hex
+    now = _now()
+    try:
+        with db_conn() as conn:
+            conn.execute(
+                "INSERT INTO split_markers(id,split_project_id,user,frame_number,time_seconds,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+                (marker_id, split_project_id, session["user"], frame, round(frame / fps, 6), now, now),
+            )
+    except Exception:
+        return jsonify({"error": "该帧已有正式切点"}), 409
+    return jsonify({"marker": {"id": marker_id, "frame_number": frame, "time_seconds": round(frame / fps, 6)}}), 201
+
+
+@remix_bp.route("/api/remix/split-projects/<split_project_id>/markers/<marker_id>", methods=["PUT", "DELETE"])
+def remix_split_marker(split_project_id, marker_id):
+    split_project = _split_project_row(split_project_id)
+    if not split_project:
+        return jsonify({"error": "拆分项目不存在或无权访问"}), 404
+    with db_conn() as conn:
+        marker = conn.execute(
+            "SELECT * FROM split_markers WHERE id=? AND split_project_id=? AND user=?",
+            (marker_id, split_project_id, session["user"]),
+        ).fetchone()
+    if not marker:
+        return jsonify({"error": "正式切点不存在"}), 404
+    if request.method == "DELETE":
+        with db_conn() as conn:
+            conn.execute("DELETE FROM split_markers WHERE id=? AND user=?", (marker_id, session["user"]))
+        return jsonify({"ok": True})
+    data = request.get_json(silent=True) or {}
+    try:
+        seconds = float(data.get("time_seconds"))
+        fps = max(1.0, float(split_project.get("fps") or 30))
+        frame = int(round(seconds * fps))
+        final_frame = int(round(float(split_project["duration"]) * fps))
+    except (TypeError, ValueError):
+        return jsonify({"error": "切点时间无效"}), 400
+    if frame <= 0 or frame >= final_frame:
+        return jsonify({"error": "首尾边界固定，无需重复打点"}), 400
+    try:
+        with db_conn() as conn:
+            conn.execute(
+                "UPDATE split_markers SET frame_number=?,time_seconds=?,updated_at=? WHERE id=? AND user=?",
+                (frame, round(frame / fps, 6), _now(), marker_id, session["user"]),
+            )
+    except Exception:
+        return jsonify({"error": "该帧已有正式切点"}), 409
+    return jsonify({"marker": {"id": marker_id, "frame_number": frame, "time_seconds": round(frame / fps, 6)}})
+
+
+@remix_bp.route("/api/remix/split-projects/<split_project_id>/export", methods=["POST"])
+def remix_export_split_clips(split_project_id):
+    split_project = _split_project_row(split_project_id)
+    if not split_project:
+        return jsonify({"error": "拆分项目不存在或无权访问"}), 404
+    if split_project["status"] != "ready":
+        return jsonify({"error": "源成片尚未准备完成"}), 409
+    with db_conn() as conn:
+        running = conn.execute(
+            "SELECT id FROM tasks WHERE user=? AND type IN ('split_prepare','split_export') AND input_path=? AND status IN ('queued','running')",
+            (session["user"], split_project["source_path"]),
+        ).fetchone()
+        if running:
+            return jsonify({"error": "当前拆分项目已有处理任务进行中", "task_id": running["id"]}), 409
+        markers = [dict(item) for item in conn.execute(
+            "SELECT * FROM split_markers WHERE split_project_id=? AND user=? ORDER BY frame_number",
+            (split_project_id, session["user"]),
+        ).fetchall()]
+        old_refs = conn.execute(
+            "SELECT COUNT(*) FROM split_clip_refs WHERE split_clip_id IN (SELECT id FROM split_clips WHERE split_project_id=?)",
+            (split_project_id,),
+        ).fetchone()[0] + conn.execute(
+            "SELECT COUNT(*) FROM remix_asset_structure_clips WHERE split_clip_id IN (SELECT id FROM split_clips WHERE split_project_id=?)",
+            (split_project_id,),
+        ).fetchone()[0]
+        if old_refs:
+            return jsonify({"error": "已有导出片段被结构素材池引用，不能覆盖导出；请新建拆分项目或先解除引用"}), 409
+        old_paths = [item["stored_path"] for item in conn.execute(
+            "SELECT stored_path FROM split_clips WHERE split_project_id=?", (split_project_id,)
+        ).fetchall()]
+        conn.execute("DELETE FROM split_clips WHERE split_project_id=?", (split_project_id,))
+    for path in old_paths:
+        if path and os.path.isfile(path):
+            os.remove(path)
+
+    fps = max(1.0, float(split_project.get("fps") or 30))
+    boundaries = _split_boundaries(split_project, markers)
+    if not boundaries:
+        return jsonify({"error": "至少需要有效的片段边界"}), 400
+    clips_dir = os.path.join(_split_project_dir(session["user"], split_project["mix_project_id"], split_project_id), "clips")
+    task_id = uuid.uuid4().hex
+    now = _now()
+    jobs = []
+    with db_conn() as conn:
+        conn.execute(
+            "INSERT INTO tasks(id,user,type,title,source_type,status,created_at,updated_at,total,done,input_path,job_dir) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (task_id, session["user"], "split_export", f"画面拆分导出｜{split_project['name']}｜{len(boundaries)}段", "混剪工作台", "queued", now, now, len(boundaries), 0, split_project["source_path"], clips_dir),
+        )
+        for index, (start_frame, end_frame) in enumerate(boundaries, 1):
+            clip_id = uuid.uuid4().hex
+            start_seconds, end_seconds = start_frame / fps, end_frame / fps
+            name = f"片段 {index:02d}｜{_timecode(start_seconds, fps)}–{_timecode(end_seconds, fps)}"
+            path = os.path.join(clips_dir, f"clip_{index:02d}_{clip_id[:8]}.mp4")
+            conn.execute(
+                "INSERT INTO split_clips(id,split_project_id,user,start_frame,end_frame,start_seconds,end_seconds,name,stored_path,duration,status,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (clip_id, split_project_id, session["user"], start_frame, end_frame, start_seconds, end_seconds, name, path, end_seconds - start_seconds, "queued", now, now),
+            )
+            jobs.append({"id": clip_id, "start_seconds": start_seconds, "end_seconds": end_seconds, "stored_path": path})
+    threading.Thread(
+        target=export_split_clips,
+        args=(split_project_id, task_id, split_project["source_path"], jobs),
+        daemon=True,
+    ).start()
+    return jsonify({"task_id": task_id, "total": len(jobs)}), 202
+
+
+@remix_bp.route("/api/remix/split-clips/<clip_id>", methods=["PUT", "DELETE"])
+def remix_split_clip(clip_id):
+    with db_conn() as conn:
+        clip = conn.execute("SELECT * FROM split_clips WHERE id=? AND user=?", (clip_id, session["user"])).fetchone()
+    if not clip:
+        return jsonify({"error": "拆分片段不存在或无权访问"}), 404
+    if request.method == "PUT":
+        name = str((request.get_json(silent=True) or {}).get("name") or "").strip()[:120]
+        if not name:
+            return jsonify({"error": "片段名称不能为空"}), 400
+        with db_conn() as conn:
+            conn.execute("UPDATE split_clips SET name=?,updated_at=? WHERE id=? AND user=?", (name, _now(), clip_id, session["user"]))
+        return jsonify({"ok": True, "name": name})
+    with db_conn() as conn:
+        refs = conn.execute("SELECT COUNT(*) FROM split_clip_refs WHERE split_clip_id=?", (clip_id,)).fetchone()[0] + conn.execute(
+            "SELECT COUNT(*) FROM remix_asset_structure_clips WHERE split_clip_id=?", (clip_id,)
+        ).fetchone()[0]
+        if refs:
+            return jsonify({"error": "该片段正在被结构素材池引用，不能删除"}), 409
+        conn.execute("DELETE FROM split_clips WHERE id=? AND user=?", (clip_id, session["user"]))
+    if clip["stored_path"] and os.path.isfile(clip["stored_path"]):
+        os.remove(clip["stored_path"])
+    return jsonify({"ok": True})
+
+
+@remix_bp.route("/api/remix/split-clips/<clip_id>/file")
+def remix_split_clip_file(clip_id):
+    with db_conn() as conn:
+        clip = conn.execute("SELECT * FROM split_clips WHERE id=? AND user=? AND status='done'", (clip_id, session["user"])).fetchone()
+    if not clip or not clip["stored_path"] or not os.path.isfile(clip["stored_path"]):
+        return jsonify({"error": "拆分片段不存在或尚未导出"}), 404
+    return send_file(clip["stored_path"], download_name=f"{clip['name']}.mp4", conditional=True)
+
+
+@remix_bp.route("/api/remix/split-projects/<split_project_id>/archive", methods=["POST"])
+def remix_archive_split_clips(split_project_id):
+    split_project = _split_project_row(split_project_id)
+    if not split_project:
+        return jsonify({"error": "拆分项目不存在或无权访问"}), 404
+    data = request.get_json(silent=True) or {}
+    structure_id = str(data.get("structure_id") or "")
+    clip_ids = list(dict.fromkeys(str(item) for item in data.get("clip_ids", []) if item))
+    if not structure_id or not clip_ids:
+        return jsonify({"error": "请选择片段和存储结构"}), 400
+    placeholders = ",".join("?" for _ in clip_ids)
+    with db_conn() as conn:
+        structure = conn.execute(
+            "SELECT * FROM remix_asset_structures WHERE id=? AND user=?", (structure_id, session["user"])
+        ).fetchone()
+        if not structure:
+            return jsonify({"error": "素材结构不存在或无权访问"}), 404
+        clips = [dict(item) for item in conn.execute(
+            f"SELECT id FROM split_clips WHERE id IN ({placeholders}) AND split_project_id=? AND user=? AND status='done'",
+            [*clip_ids, split_project_id, session["user"]],
+        ).fetchall()]
+        archived = 0
+        for clip in clips:
+            try:
+                conn.execute(
+                    "INSERT INTO remix_asset_structure_clips(id,structure_id,split_clip_id,user,created_at) VALUES(?,?,?,?,?)",
+                    (uuid.uuid4().hex, structure_id, clip["id"], session["user"], _now()),
+                )
+                archived += 1
+            except Exception:
+                pass
+        conn.execute(
+            "UPDATE remix_asset_structures SET updated_at=? WHERE id=? AND user=?",
+            (_now(), structure_id, session["user"]),
+        )
+    return jsonify({"archived": archived, "skipped": len(clip_ids) - archived})
+
+
+@remix_bp.route("/api/remix/projects/<project_id>/asset-structures/<structure_id>/import", methods=["POST"])
+def remix_import_asset_structure(project_id, structure_id):
+    project = _project_row(project_id)
+    if not project:
+        return jsonify({"error": "目标混剪项目不存在或无权访问"}), 404
+    data = request.get_json(silent=True) or {}
+    slot_id = str(data.get("slot_id") or "")
+    spec = json.loads(project["spec_json"] or "{}")
+    slot = next((item for item in spec.get("slots", []) if item.get("id") == slot_id), None)
+    if not slot:
+        return jsonify({"error": "请选择目标结构"}), 400
+    with db_conn() as conn:
+        clips = [dict(item) for item in conn.execute(
+            "SELECT c.*,p.width,p.height,p.fps FROM remix_asset_structure_clips a "
+            "JOIN split_clips c ON c.id=a.split_clip_id JOIN split_projects p ON p.id=c.split_project_id "
+            "WHERE a.structure_id=? AND a.user=? AND c.status='done' ORDER BY a.created_at DESC",
+            (structure_id, session["user"]),
+        ).fetchall()]
+        imported = 0
+        for clip in clips:
+            duplicate = conn.execute(
+                "SELECT id FROM split_clip_refs WHERE split_clip_id=? AND mix_project_id=? AND slot_id=?",
+                (clip["id"], project_id, slot_id),
+            ).fetchone()
+            if duplicate:
+                continue
+            media_id = uuid.uuid4().hex
+            has_audio = bool(probe_media(clip["stored_path"]).get("has_audio")) if clip.get("stored_path") else False
+            conn.execute(
+                "INSERT INTO mix_media(id,project_id,user,kind,slot_id,original_name,stored_path,mime_type,size_bytes,created_at,split_clip_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (media_id, project_id, session["user"], "clip", slot_id, f"{clip['name']}.mp4", clip["stored_path"], "video/mp4", os.path.getsize(clip["stored_path"]), _now(), clip["id"]),
+            )
+            conn.execute(
+                "INSERT INTO split_clip_refs(id,split_clip_id,mix_project_id,slot_id,user,mix_media_id,created_at) VALUES(?,?,?,?,?,?,?)",
+                (uuid.uuid4().hex, clip["id"], project_id, slot_id, session["user"], media_id, _now()),
+            )
+            slot.setdefault("clip_assets", []).append({
+                "id": media_id, "name": clip["name"], "kind": "clip", "slot_id": slot_id,
+                "size": os.path.getsize(clip["stored_path"]), "duration": clip["duration"], "has_audio": has_audio,
+                "width": clip["width"], "height": clip["height"], "fps": clip["fps"], "enabled": True,
+                "weight": 1, "volume": 1.0, "max_uses": None,
+                "url": f"/api/remix/media/{media_id}", "split_clip_id": clip["id"],
+            })
+            imported += 1
+        conn.execute(
+            "UPDATE mix_projects SET spec_json=?,updated_at=? WHERE id=? AND user=?",
+            (json.dumps(spec, ensure_ascii=False), _now(), project_id, session["user"]),
+        )
+    return jsonify({"project": _serialize_project(_project_row(project_id)), "imported": imported, "skipped": len(clips) - imported})
+
+
+@remix_bp.route("/api/remix/split-projects/<split_project_id>/import", methods=["POST"])
+def remix_import_split_clips(split_project_id):
+    split_project = _split_project_row(split_project_id)
+    if not split_project:
+        return jsonify({"error": "拆分项目不存在或无权访问"}), 404
+    project = _project_row(split_project["mix_project_id"])
+    if not project:
+        return jsonify({"error": "目标混剪项目不存在或无权访问"}), 404
+    data = request.get_json(silent=True) or {}
+    clip_ids = list(dict.fromkeys(str(item) for item in data.get("clip_ids", []) if item))
+    slot_id = str(data.get("slot_id") or "")
+    spec = json.loads(project["spec_json"] or "{}")
+    slot = next((item for item in spec.get("slots", []) if item.get("id") == slot_id), None)
+    if not clip_ids or not slot:
+        return jsonify({"error": "请选择片段和目标结构"}), 400
+    placeholders = ",".join("?" for _ in clip_ids)
+    with db_conn() as conn:
+        clips = [dict(item) for item in conn.execute(
+            f"SELECT * FROM split_clips WHERE id IN ({placeholders}) AND split_project_id=? AND user=? AND status='done'",
+            [*clip_ids, split_project_id, session["user"]],
+        ).fetchall()]
+        imported = []
+        skipped = 0
+        for clip in clips:
+            duplicate = conn.execute(
+                "SELECT id FROM split_clip_refs WHERE split_clip_id=? AND mix_project_id=? AND slot_id=?",
+                (clip["id"], project["id"], slot_id),
+            ).fetchone()
+            if duplicate:
+                skipped += 1
+                continue
+            media_id = uuid.uuid4().hex
+            has_audio = False
+            try:
+                has_audio = bool(probe_media(clip["stored_path"])["has_audio"])
+            except Exception:
+                pass
+            conn.execute(
+                "INSERT INTO mix_media(id,project_id,user,kind,slot_id,original_name,stored_path,mime_type,size_bytes,created_at,split_clip_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (media_id, project["id"], session["user"], "clip", slot_id, f"{clip['name']}.mp4", clip["stored_path"], "video/mp4", os.path.getsize(clip["stored_path"]), _now(), clip["id"]),
+            )
+            conn.execute(
+                "INSERT INTO split_clip_refs(id,split_clip_id,mix_project_id,slot_id,user,mix_media_id,created_at) VALUES(?,?,?,?,?,?,?)",
+                (uuid.uuid4().hex, clip["id"], project["id"], slot_id, session["user"], media_id, _now()),
+            )
+            asset = {
+                "id": media_id, "name": clip["name"], "kind": "clip", "slot_id": slot_id,
+                "size": os.path.getsize(clip["stored_path"]), "duration": clip["duration"], "has_audio": has_audio,
+                "width": split_project["width"], "height": split_project["height"], "fps": split_project["fps"],
+                "enabled": True, "weight": 1, "volume": 1.0, "max_uses": None,
+                "url": f"/api/remix/media/{media_id}", "split_clip_id": clip["id"],
+            }
+            slot.setdefault("clip_assets", []).append(asset)
+            imported.append(clip["id"])
+        skipped += max(0, len(clip_ids) - len(clips))
+        conn.execute(
+            "UPDATE mix_projects SET spec_json=?,updated_at=? WHERE id=? AND user=?",
+            (json.dumps(spec, ensure_ascii=False), _now(), project["id"], session["user"]),
+        )
+    return jsonify({"project": _serialize_project(_project_row(project["id"])), "imported": len(imported), "skipped": skipped})
 
 
 @remix_bp.route("/api/remix/projects/<project_id>/plan", methods=["POST"])
@@ -599,6 +1268,27 @@ def remix_artifacts():
             "download_url": f"/download/{item['id']}",
         })
     return jsonify({"artifacts": artifacts})
+
+
+@remix_bp.route("/api/remix/split-tasks/<task_id>")
+def remix_split_task(task_id):
+    with db_conn() as conn:
+        task = conn.execute(
+            "SELECT * FROM tasks WHERE id=? AND user=? AND type IN ('split_prepare','split_export')",
+            (task_id, session["user"]),
+        ).fetchone()
+        if not task:
+            return jsonify({"error": "拆分任务不存在或无权访问"}), 404
+        split_project = conn.execute(
+            "SELECT * FROM split_projects WHERE source_path=? AND user=? ORDER BY created_at DESC LIMIT 1",
+            (task["input_path"], session["user"]),
+        ).fetchone()
+    if not split_project:
+        return jsonify({"error": "拆分项目已删除"}), 404
+    return jsonify({
+        "split_project_id": split_project["id"],
+        "project_id": None if split_project["mix_project_id"] == SPLIT_LIBRARY_OWNER else split_project["mix_project_id"],
+    })
 
 
 @remix_bp.route("/api/remix/artifacts/<task_id>", methods=["DELETE"])

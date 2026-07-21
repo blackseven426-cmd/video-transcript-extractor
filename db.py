@@ -72,6 +72,9 @@ def init_db():
             "CREATE INDEX IF NOT EXISTS idx_mix_media_project "
             "ON mix_media(project_id, created_at)"
         )
+        mix_media_columns = {row["name"] for row in conn.execute("PRAGMA table_info(mix_media)").fetchall()}
+        if "split_clip_id" not in mix_media_columns:
+            conn.execute("ALTER TABLE mix_media ADD COLUMN split_clip_id TEXT")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS mix_plans (
                 id TEXT PRIMARY KEY,
@@ -134,6 +137,120 @@ def init_db():
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_mix_outputs_batch "
             "ON mix_outputs(batch_id, created_at)"
+        )
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS split_projects (
+                id TEXT PRIMARY KEY,
+                mix_project_id TEXT NOT NULL,
+                user TEXT NOT NULL,
+                name TEXT NOT NULL,
+                source_name TEXT NOT NULL,
+                source_path TEXT NOT NULL,
+                proxy_path TEXT,
+                thumbnails_json TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL,
+                duration REAL NOT NULL DEFAULT 0,
+                width INTEGER,
+                height INTEGER,
+                fps REAL,
+                error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY(mix_project_id) REFERENCES mix_projects(id)
+            )
+        """)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_split_projects_mix_project "
+            "ON split_projects(mix_project_id, created_at DESC)"
+        )
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS split_markers (
+                id TEXT PRIMARY KEY,
+                split_project_id TEXT NOT NULL,
+                user TEXT NOT NULL,
+                frame_number INTEGER NOT NULL,
+                time_seconds REAL NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(split_project_id, frame_number),
+                FOREIGN KEY(split_project_id) REFERENCES split_projects(id)
+            )
+        """)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_split_markers_project "
+            "ON split_markers(split_project_id, frame_number)"
+        )
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS split_clips (
+                id TEXT PRIMARY KEY,
+                split_project_id TEXT NOT NULL,
+                user TEXT NOT NULL,
+                start_frame INTEGER NOT NULL,
+                end_frame INTEGER NOT NULL,
+                start_seconds REAL NOT NULL,
+                end_seconds REAL NOT NULL,
+                name TEXT NOT NULL,
+                stored_path TEXT,
+                duration REAL NOT NULL DEFAULT 0,
+                status TEXT NOT NULL,
+                error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(split_project_id, start_frame, end_frame),
+                FOREIGN KEY(split_project_id) REFERENCES split_projects(id)
+            )
+        """)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_split_clips_project "
+            "ON split_clips(split_project_id, created_at)"
+        )
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS split_clip_refs (
+                id TEXT PRIMARY KEY,
+                split_clip_id TEXT NOT NULL,
+                mix_project_id TEXT NOT NULL,
+                slot_id TEXT NOT NULL,
+                user TEXT NOT NULL,
+                mix_media_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE(split_clip_id, mix_project_id, slot_id),
+                FOREIGN KEY(split_clip_id) REFERENCES split_clips(id),
+                FOREIGN KEY(mix_project_id) REFERENCES mix_projects(id)
+            )
+        """)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_split_refs_clip "
+            "ON split_clip_refs(split_clip_id, created_at)"
+        )
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS remix_asset_structures (
+                id TEXT PRIMARY KEY,
+                user TEXT NOT NULL,
+                name TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(user, name)
+            )
+        """)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_remix_asset_structures_user_time "
+            "ON remix_asset_structures(user, updated_at DESC)"
+        )
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS remix_asset_structure_clips (
+                id TEXT PRIMARY KEY,
+                structure_id TEXT NOT NULL,
+                split_clip_id TEXT NOT NULL,
+                user TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE(structure_id, split_clip_id),
+                FOREIGN KEY(structure_id) REFERENCES remix_asset_structures(id),
+                FOREIGN KEY(split_clip_id) REFERENCES split_clips(id)
+            )
+        """)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_remix_asset_structure_clips_structure "
+            "ON remix_asset_structure_clips(structure_id, created_at DESC)"
         )
         conn.execute(
             "UPDATE tasks SET status='error', error='服务重启，运行中任务已中断', updated_at=? "

@@ -28,3 +28,4 @@ EDIT_ASSETS_DIR = os.getenv("EDIT_ASSETS_DIR", os.path.join(UPLOAD_DIR, "edit_as
 TTS_DEFAULT_VOICE = os.getenv("TTS_DEFAULT_VOICE", "zh-CN-XiaoxiaoNeural")
 REMIX_MEDIA_DIR = os.getenv("REMIX_MEDIA_DIR", os.path.join(BASE_DIR, "data", "remix_media"))
 REMIX_OUTPUT_DIR = os.getenv("REMIX_OUTPUT_DIR", os.path.join(BASE_DIR, "data", "remix_outputs"))
+REMIX_SPLIT_DIR = os.getenv("REMIX_SPLIT_DIR", os.path.join(BASE_DIR, "data", "remix_splits"))
