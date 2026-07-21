@@ -13,7 +13,7 @@ from flask import Blueprint, jsonify, request, send_file, send_from_directory, s
 
 from config import REMIX_MEDIA_DIR, REMIX_OUTPUT_DIR
 from db import db_conn
-from services.remix.media_probe import probe_media
+from services.remix.media_probe import probe_image, probe_media
 from services.remix.planner import build_plan, calculate_capacity, score_video_differences
 from services.remix.renderer import run_render_batch
 
@@ -21,6 +21,7 @@ from services.remix.renderer import run_render_batch
 remix_bp = Blueprint("remix_bp", __name__)
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm"}
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".flac"}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 
 
 def _now():
@@ -49,6 +50,15 @@ def _default_spec():
         "notes": "",
         "slots": [],
         "audio_assets": [],
+        "watermark": {
+            "enabled": False,
+            "asset_id": None,
+            "name": "",
+            "url": "",
+            "position": "bottom_right",
+            "scale": 0.15,
+            "opacity": 1.0,
+        },
         "target_count": 10,
         "seed": 2026,
         "dedupe": True,
@@ -178,10 +188,19 @@ def remix_upload_media(project_id):
         return jsonify({"error": "项目不存在或无权访问"}), 404
     kind = request.form.get("kind", "clip")
     slot_id = request.form.get("slot_id") or None
-    allowed = VIDEO_EXTENSIONS if kind == "clip" else AUDIO_EXTENSIONS
+    allowed_extensions = {
+        "clip": VIDEO_EXTENSIONS,
+        "audio": AUDIO_EXTENSIONS,
+        "watermark": IMAGE_EXTENSIONS,
+    }
+    if kind not in allowed_extensions:
+        return jsonify({"error": "无效的素材类型"}), 400
+    allowed = allowed_extensions[kind]
     files = request.files.getlist("files")
     if not files:
         return jsonify({"error": "请选择文件"}), 400
+    if kind == "watermark" and len(files) != 1:
+        return jsonify({"error": "一次只能上传一张水印图片"}), 400
 
     prepared_files = []
     for uploaded in files:
@@ -201,7 +220,7 @@ def remix_upload_media(project_id):
             stored_path = os.path.join(save_dir, f"{asset_id}{ext}")
             uploaded.save(stored_path)
             saved_files.append((asset_id, stored_path, original_name, uploaded.mimetype, None))
-            metadata = probe_media(stored_path)
+            metadata = probe_image(stored_path) if kind == "watermark" else probe_media(stored_path)
             if kind == "clip" and not metadata["has_video"]:
                 raise ValueError(f"{original_name} 不是可用视频")
             if kind == "audio" and not metadata["has_audio"]:
@@ -227,18 +246,54 @@ def remix_upload_media(project_id):
             "kind": kind,
             "slot_id": slot_id,
             "size": size,
-            "duration": metadata["duration"],
-            "has_audio": metadata["has_audio"],
+            "duration": metadata.get("duration", 0),
+            "has_audio": metadata.get("has_audio", False),
             "width": metadata["width"],
             "height": metadata["height"],
-            "fps": metadata["fps"],
+            "fps": metadata.get("fps"),
             "enabled": True,
             "weight": 1,
             "volume": 1.0,
             "max_uses": None,
             "url": f"/api/remix/media/{asset_id}",
         })
-    return jsonify({"assets": assets}), 201
+    if kind != "watermark":
+        return jsonify({"assets": assets}), 201
+
+    asset = assets[0]
+    spec = json.loads(_project_row(project_id)["spec_json"] or "{}")
+    old_watermark = spec.get("watermark") if isinstance(spec.get("watermark"), dict) else {}
+    old_asset_id = old_watermark.get("asset_id")
+    watermark = {
+        **old_watermark,
+        "enabled": True,
+        "asset_id": asset["id"],
+        "name": asset["name"],
+        "url": asset["url"],
+        "position": old_watermark.get("position", "bottom_right"),
+        "scale": old_watermark.get("scale", 0.15),
+        "opacity": old_watermark.get("opacity", 1.0),
+    }
+    spec["watermark"] = watermark
+    old_path = None
+    with db_conn() as conn:
+        if old_asset_id and old_asset_id != asset["id"]:
+            old_row = conn.execute(
+                "SELECT stored_path FROM mix_media WHERE id=? AND project_id=? AND user=? AND kind='watermark'",
+                (old_asset_id, project_id, session["user"]),
+            ).fetchone()
+            old_path = old_row["stored_path"] if old_row else None
+            conn.execute(
+                "DELETE FROM mix_media WHERE id=? AND project_id=? AND user=? AND kind='watermark'",
+                (old_asset_id, project_id, session["user"]),
+            )
+        conn.execute(
+            "UPDATE mix_projects SET spec_json=?,updated_at=? WHERE id=? AND user=?",
+            (json.dumps(spec, ensure_ascii=False), _now(), project_id, session["user"]),
+        )
+    if old_path and os.path.isfile(old_path):
+        os.remove(old_path)
+    return jsonify({"assets": assets, "watermark": watermark}), 201
 
 
 @remix_bp.route("/api/remix/media/<asset_id>")
@@ -269,6 +324,16 @@ def remix_delete_media(project_id, asset_id):
     spec = json.loads(project["spec_json"])
     if row["kind"] == "audio":
         spec["audio_assets"] = [item for item in spec.get("audio_assets", []) if item.get("id") != asset_id]
+    elif row["kind"] == "watermark":
+        watermark = spec.get("watermark") if isinstance(spec.get("watermark"), dict) else {}
+        if watermark.get("asset_id") == asset_id:
+            spec["watermark"] = {
+                **watermark,
+                "enabled": False,
+                "asset_id": None,
+                "name": "",
+                "url": "",
+            }
     else:
         for slot in spec.get("slots", []):
             slot["clip_assets"] = [item for item in slot.get("clip_assets", []) if item.get("id") != asset_id]

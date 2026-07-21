@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -192,6 +193,51 @@ def _audio_layout(item, spec, slot_count):
     return [{"audio_id": tracks[0].get("id"), "start_slot": 1, "end_slot": slot_count}] if tracks else []
 
 
+def _watermark_config(spec, media):
+    watermark = spec.get("watermark")
+    if not isinstance(watermark, dict) or not watermark.get("enabled"):
+        return None
+    asset_id = watermark.get("asset_id")
+    row = media.get(asset_id)
+    if not asset_id or not row or not os.path.isfile(row.get("stored_path", "")):
+        raise ValueError("水印图片不存在，请重新上传")
+    return watermark, row["stored_path"]
+
+
+def _watermark_position(position, margin):
+    positions = {
+        "top_left": (str(margin), str(margin)),
+        "top_right": (f"W-w-{margin}", str(margin)),
+        "bottom_left": (str(margin), f"H-h-{margin}"),
+        "bottom_right": (f"W-w-{margin}", f"H-h-{margin}"),
+        "center": ("(W-w)/2", "(H-h)/2"),
+    }
+    return positions.get(position, positions["bottom_right"])
+
+
+def _apply_watermark(source, watermark_path, target, width, height, kind, config):
+    try:
+        scale = max(0.05, min(0.6, float(config.get("scale", 0.15))))
+        opacity = max(0.05, min(1.0, float(config.get("opacity", 1.0))))
+    except (TypeError, ValueError):
+        scale, opacity = 0.15, 1.0
+    watermark_width = max(16, int(width * scale) // 2 * 2)
+    margin = max(8, int(min(width, height) * 0.025))
+    x, y = _watermark_position(config.get("position"), margin)
+    preset = "ultrafast" if kind == "preview" else "medium"
+    crf = "31" if kind == "preview" else "20"
+    graph = (
+        f"[1:v]format=rgba,colorchannelmixer=aa={opacity:.4f},scale={watermark_width}:-2[watermark];"
+        f"[0:v][watermark]overlay={x}:{y}:format=auto[video]"
+    )
+    _run([
+        "ffmpeg", "-y", "-i", source, "-loop", "1", "-i", watermark_path,
+        "-filter_complex", graph, "-map", "[video]", "-map", "0:a:0?",
+        "-c:v", "libx264", "-preset", preset, "-crf", crf, "-pix_fmt", "yuv420p",
+        "-c:a", "copy", "-shortest", "-movflags", "+faststart", target,
+    ])
+
+
 def render_item(item, spec, media, output_path, kind="preview"):
     slots, clip_assets, audio_assets = _asset_values(spec)
     width, height = _resolution(spec, kind)
@@ -285,13 +331,20 @@ def render_item(item, spec, media, output_path, kind="preview"):
         _run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", audio_list, "-c", "copy", audio_concat])
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
         audio_bitrate = "128k" if kind == "preview" else "192k"
+        staged_output = os.path.join(temp_dir, "muxed.mp4")
         _run([
             "ffmpeg", "-y", "-i", video_concat, "-i", audio_concat,
             "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
             "-af", "alimiter=limit=0.95",
             "-c:a", "aac", "-b:a", audio_bitrate, "-shortest", "-movflags", "+faststart",
-            output_path,
+            staged_output,
         ])
+        watermark = _watermark_config(spec, media)
+        if watermark:
+            config, watermark_path = watermark
+            _apply_watermark(staged_output, watermark_path, output_path, width, height, kind, config)
+        else:
+            shutil.move(staged_output, output_path)
     return round(total_duration, 3)
 
 

@@ -1314,6 +1314,18 @@ input:focus,select:focus,textarea:focus { box-shadow:0 0 0 3px rgba(255,122,47,.
 .render-progress > i > b { display:block; height:100%; background:var(--primary); border-radius:4px; transition:width .2s; }
 .editor-action-bar { left:14px; right:14px; bottom:12px; }
 .modal-note { padding:10px 11px; color:var(--text-2); background:#FFF8F3; border:1px solid #FBE1D0; border-radius:9px; font-size:9px; line-height:1.6; }
+.watermark-settings { display:flex; flex-direction:column; gap:9px; padding:11px; border:1px solid var(--border); border-radius:10px; background:#FCFAF8; }
+.watermark-settings-head,.watermark-file { display:flex; align-items:center; justify-content:space-between; gap:9px; }
+.watermark-settings-head > div,.watermark-file > div { min-width:0; display:flex; flex-direction:column; gap:3px; }
+.watermark-settings-head strong,.watermark-file strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:10px; }
+.watermark-settings-head small,.watermark-file small,.watermark-controls small { color:var(--text-3); font-size:8px; }
+.watermark-file { padding:7px; background:#fff; border:1px solid #EEE7E1; border-radius:8px; }
+.watermark-file img { width:40px; height:40px; flex:0 0 40px; object-fit:contain; background:repeating-conic-gradient(#F3EEE9 0 25%,#fff 0 50%) 50%/10px 10px; border-radius:6px; }
+.watermark-file > div { flex:1; }
+.watermark-file button { padding:5px 7px; font-size:8px; }
+.watermark-upload { min-height:72px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; padding:10px; border:1px dashed #D7C8BC; border-radius:8px; color:var(--text-2); background:#fff; text-align:center; cursor:pointer; }
+.watermark-upload span { color:var(--primary); font-size:17px; line-height:1; }.watermark-upload strong { font-size:9px; }.watermark-upload small { color:var(--text-3); font-size:8px; }
+.watermark-controls { align-items:end; }.watermark-controls label { display:flex; flex-direction:column; gap:4px; color:var(--text-2); font-size:8px; }.watermark-controls input { width:100%; min-width:0; accent-color:var(--primary); }
 @keyframes spin { to { transform:rotate(360deg); } }
 
 @media (max-width: 1280px) {

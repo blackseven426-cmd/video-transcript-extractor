@@ -52,3 +52,27 @@ def probe_media(path):
         "video_codec": video.get("codec_name") if video else None,
         "audio_codec": audio.get("codec_name") if audio else None,
     }
+
+
+def probe_image(path):
+    """验证图片水印可被 FFmpeg 读取，并返回其尺寸。"""
+    result = subprocess.run(
+        [
+            "ffprobe", "-v", "error", "-show_streams",
+            "-of", "json", path,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if result.returncode != 0:
+        message = (result.stderr or "无法解析图片文件").strip().splitlines()[-1]
+        raise ValueError(message[:240])
+    payload = json.loads(result.stdout or "{}")
+    image = next((item for item in payload.get("streams") or [] if item.get("codec_type") == "video"), None)
+    width = int((image or {}).get("width") or 0)
+    height = int((image or {}).get("height") or 0)
+    if not image or width <= 0 or height <= 0:
+        raise ValueError("文件不是可用图片")
+    return {"width": width, "height": height}

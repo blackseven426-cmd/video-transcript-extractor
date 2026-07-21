@@ -10,7 +10,7 @@ import db
 import routes.remix_routes as remix_routes
 from app import app
 from services.remix.planner import build_plan, calculate_capacity, score_video_differences
-from services.remix.media_probe import probe_media
+from services.remix.media_probe import probe_image, probe_media
 from services.remix.renderer import render_item, run_render_batch
 
 
@@ -306,6 +306,38 @@ class RemixApiTests(unittest.TestCase):
             count = connection.execute("SELECT COUNT(*) FROM mix_media WHERE id=?", (asset["id"],)).fetchone()[0]
         self.assertEqual(count, 0)
 
+    def test_watermark_upload_replaces_previous_image_and_can_be_deleted(self):
+        project = self.create_project()
+        image_info = {"width": 320, "height": 120}
+        with patch("routes.remix_routes.probe_image", return_value=image_info):
+            first = self.client.post(
+                f"/api/remix/projects/{project['id']}/media",
+                data={"kind": "watermark", "files": [(io.BytesIO(b"image-one"), "brand.png")]},
+                content_type="multipart/form-data",
+            )
+        self.assertEqual(first.status_code, 201)
+        first_watermark = first.get_json()["watermark"]
+        first_path = os.path.join(remix_routes.REMIX_MEDIA_DIR, "owner", project["id"], f"{first_watermark['asset_id']}.png")
+        self.assertTrue(os.path.isfile(first_path))
+
+        with patch("routes.remix_routes.probe_image", return_value=image_info):
+            second = self.client.post(
+                f"/api/remix/projects/{project['id']}/media",
+                data={"kind": "watermark", "files": [(io.BytesIO(b"image-two"), "new-logo.webp")]},
+                content_type="multipart/form-data",
+            )
+        self.assertEqual(second.status_code, 201)
+        watermark = second.get_json()["watermark"]
+        self.assertNotEqual(watermark["asset_id"], first_watermark["asset_id"])
+        self.assertFalse(os.path.exists(first_path))
+        saved = self.client.get(f"/api/remix/projects/{project['id']}").get_json()["project"]["spec"]["watermark"]
+        self.assertEqual(saved["asset_id"], watermark["asset_id"])
+        self.assertTrue(saved["enabled"])
+
+        deleted = self.client.delete(f"/api/remix/projects/{project['id']}/media/{watermark['asset_id']}")
+        self.assertEqual(deleted.status_code, 200)
+        self.assertFalse(deleted.get_json()["project"]["spec"]["watermark"]["enabled"])
+
     def test_final_batch_creates_task_zip_and_server_artifact(self):
         project = self.create_project()
         spec = project["spec"]
@@ -394,11 +426,16 @@ class RemixRendererTests(unittest.TestCase):
         self.video_original = os.path.join(self.temp_dir.name, "original.mp4")
         self.audio = os.path.join(self.temp_dir.name, "bgm-one.wav")
         self.audio_two = os.path.join(self.temp_dir.name, "bgm-two.wav")
+        self.watermark = os.path.join(self.temp_dir.name, "watermark.png")
         self.output = os.path.join(self.temp_dir.name, "output", "preview.mp4")
         self._make_video(self.video_main, "red", 440)
         self._make_video(self.video_original, "blue", 660)
         self._make_audio(self.audio, 330)
         self._make_audio(self.audio_two, 550)
+        subprocess.run([
+            "ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+            "color=c=white@0.8:s=72x30:r=1", "-frames:v", "1", self.watermark,
+        ], check=True)
 
     def tearDown(self):
         self.temp_dir.cleanup()
@@ -483,6 +520,25 @@ class RemixRendererTests(unittest.TestCase):
         result = probe_media(self.output)
         self.assertEqual(item["audio_layout"][0]["start_slot"], 1)
         self.assertEqual(item["audio_layout"][0]["end_slot"], 2)
+        self.assertTrue(result["has_video"])
+        self.assertTrue(result["has_audio"])
+        self.assertAlmostEqual(result["duration"], duration, delta=0.2)
+
+    def test_preview_renders_project_image_watermark(self):
+        spec = {
+            "resolution": "720x1280", "fps": 30, "audio_type": "bgm_global",
+            "watermark": {"enabled": True, "asset_id": "watermark", "position": "top_right", "scale": 0.2, "opacity": 0.7},
+            "slots": [{"id": "main", "use_original": False, "clip_assets": [{"id": "main-clip"}]}],
+            "audio_assets": [{"id": "bgm-one", "volume": 0.8}],
+        }
+        item = build_plan(spec, 1, 42)["items"][0]
+        media = {
+            "main-clip": {"stored_path": self.video_main},
+            "bgm-one": {"stored_path": self.audio},
+            "watermark": {"stored_path": self.watermark},
+        }
+        duration = render_item(item, spec, media, self.output, kind="preview")
+        result = probe_media(self.output)
         self.assertTrue(result["has_video"])
         self.assertTrue(result["has_audio"])
         self.assertAlmostEqual(result["duration"], duration, delta=0.2)
