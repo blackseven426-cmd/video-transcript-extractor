@@ -143,11 +143,64 @@ def _serialize_asset_structures(rows):
     return structures
 
 
-def _create_split_projects(files, source_project_id=None):
+def _default_asset_project_id(user):
+    with db_conn() as conn:
+        row = conn.execute(
+            "SELECT id FROM remix_asset_projects WHERE user=? AND name='未归类素材项目'", (user,)
+        ).fetchone()
+        if row:
+            return row["id"]
+        asset_project_id, now = uuid.uuid4().hex, _now()
+        conn.execute(
+            "INSERT INTO remix_asset_projects(id,user,name,created_at,updated_at) VALUES(?,?,?,?,?)",
+            (asset_project_id, user, "未归类素材项目", now, now),
+        )
+    return asset_project_id
+
+
+def _asset_project_row(asset_project_id):
+    with db_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM remix_asset_projects WHERE id=? AND user=?", (asset_project_id, session["user"])
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def _serialize_unclassified_clips(asset_project_id, user):
+    with db_conn() as conn:
+        clips = [dict(item) for item in conn.execute(
+            "SELECT c.id,c.name,c.duration,c.status,c.stored_path,p.width,p.height,p.fps "
+            "FROM split_clips c JOIN split_projects p ON p.id=c.split_project_id "
+            "LEFT JOIN remix_asset_structure_clips a ON a.split_clip_id=c.id "
+            "WHERE p.asset_project_id=? AND p.user=? AND c.user=? AND c.status='done' "
+            "GROUP BY c.id HAVING COUNT(a.id)=0 ORDER BY c.created_at DESC",
+            (asset_project_id, user, user),
+        ).fetchall()]
+    return [{**clip, "url": f"/api/remix/split-clips/{clip['id']}/file"} for clip in clips]
+
+
+def _serialize_asset_projects(rows):
+    projects = []
+    with db_conn() as conn:
+        for row in rows:
+            data = dict(row)
+            structures = conn.execute(
+                "SELECT * FROM remix_asset_structures WHERE asset_project_id=? AND user=? "
+                "ORDER BY updated_at DESC,created_at DESC",
+                (data["id"], data["user"]),
+            ).fetchall()
+            data["structures"] = _serialize_asset_structures(structures)
+            data["unclassified_clips"] = _serialize_unclassified_clips(data["id"], data["user"])
+            projects.append(data)
+    return projects
+
+
+def _create_split_projects(files, source_project_id=None, asset_project_id=None):
     if not files:
         raise ValueError("请选择至少一条源成片")
     created, jobs = [], []
     owner_id = source_project_id or SPLIT_LIBRARY_OWNER
+    asset_project_id = asset_project_id or _default_asset_project_id(session["user"])
     for uploaded in files:
         source_name = os.path.basename(uploaded.filename or "")
         extension = os.path.splitext(source_name)[1].lower()
@@ -170,10 +223,10 @@ def _create_split_projects(files, source_project_id=None):
         proxy_path = os.path.join(workspace, "proxy.mp4")
         with db_conn() as conn:
             conn.execute(
-                "INSERT INTO split_projects(id,mix_project_id,user,name,source_name,source_path,status,duration,width,height,fps,created_at,updated_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO split_projects(id,mix_project_id,user,name,source_name,source_path,status,duration,width,height,fps,created_at,updated_at,asset_project_id) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (split_project_id, owner_id, session["user"], name, source_name, source_path, "preparing",
-                 metadata["duration"], metadata["width"], metadata["height"], metadata["fps"] or 30, now, now),
+                 metadata["duration"], metadata["width"], metadata["height"], metadata["fps"] or 30, now, now, asset_project_id),
             )
             conn.execute(
                 "INSERT INTO tasks(id,user,type,title,source_type,status,created_at,updated_at,total,done,input_path,job_dir) "
@@ -266,6 +319,66 @@ def remix_asset_workbench_page():
     )
 
 
+@remix_bp.route("/api/remix/asset-projects", methods=["GET", "POST"])
+def remix_asset_projects():
+    if request.method == "GET":
+        with db_conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM remix_asset_projects WHERE user=? ORDER BY updated_at DESC,created_at DESC",
+                (session["user"],),
+            ).fetchall()
+        return jsonify({"asset_projects": _serialize_asset_projects(rows)})
+    name = str((request.get_json(silent=True) or {}).get("name") or "").strip()[:80]
+    if not name:
+        return jsonify({"error": "请输入素材项目名称"}), 400
+    asset_project_id, now = uuid.uuid4().hex, _now()
+    try:
+        with db_conn() as conn:
+            conn.execute(
+                "INSERT INTO remix_asset_projects(id,user,name,created_at,updated_at) VALUES(?,?,?,?,?)",
+                (asset_project_id, session["user"], name, now, now),
+            )
+    except Exception:
+        return jsonify({"error": "已存在同名素材项目"}), 409
+    return jsonify({"asset_project": _serialize_asset_projects([_asset_project_row(asset_project_id)])[0]}), 201
+
+
+@remix_bp.route("/api/remix/asset-projects/<asset_project_id>", methods=["PUT", "DELETE"])
+def remix_asset_project(asset_project_id):
+    asset_project = _asset_project_row(asset_project_id)
+    if not asset_project:
+        return jsonify({"error": "素材项目不存在或无权访问"}), 404
+    if request.method == "PUT":
+        name = str((request.get_json(silent=True) or {}).get("name") or "").strip()[:80]
+        if not name:
+            return jsonify({"error": "请输入素材项目名称"}), 400
+        try:
+            with db_conn() as conn:
+                conn.execute(
+                    "UPDATE remix_asset_projects SET name=?,updated_at=? WHERE id=? AND user=?",
+                    (name, _now(), asset_project_id, session["user"]),
+                )
+        except Exception:
+            return jsonify({"error": "已存在同名素材项目"}), 409
+        return jsonify({"asset_project": _serialize_asset_projects([_asset_project_row(asset_project_id)])[0]})
+    if asset_project["name"] == "未归类素材项目":
+        return jsonify({"error": "未归类素材项目用于保护未归档资产，不能删除"}), 409
+    fallback_id = _default_asset_project_id(session["user"])
+    now = _now()
+    with db_conn() as conn:
+        conn.execute(
+            "UPDATE remix_asset_structures SET asset_project_id=? WHERE asset_project_id=? AND user=?",
+            (fallback_id, asset_project_id, session["user"]),
+        )
+        conn.execute(
+            "UPDATE split_projects SET asset_project_id=? WHERE asset_project_id=? AND user=?",
+            (fallback_id, asset_project_id, session["user"]),
+        )
+        conn.execute("UPDATE remix_asset_projects SET updated_at=? WHERE id=?", (now, fallback_id))
+        conn.execute("DELETE FROM remix_asset_projects WHERE id=? AND user=?", (asset_project_id, session["user"]))
+    return jsonify({"ok": True, "moved_to": fallback_id})
+
+
 @remix_bp.route("/api/remix/asset-structures", methods=["GET", "POST"])
 def remix_asset_structures():
     if request.method == "GET":
@@ -275,16 +388,21 @@ def remix_asset_structures():
                 (session["user"],),
             ).fetchall()
         return jsonify({"structures": _serialize_asset_structures(rows)})
-    name = str((request.get_json(silent=True) or {}).get("name") or "").strip()[:80]
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name") or "").strip()[:80]
     if not name:
         return jsonify({"error": "请输入素材结构名称"}), 400
+    asset_project_id = str(data.get("asset_project_id") or "").strip() or _default_asset_project_id(session["user"])
+    if not _asset_project_row(asset_project_id):
+        return jsonify({"error": "素材项目不存在或无权访问"}), 404
     structure_id, now = uuid.uuid4().hex, _now()
     try:
         with db_conn() as conn:
             conn.execute(
-                "INSERT INTO remix_asset_structures(id,user,name,created_at,updated_at) VALUES(?,?,?,?,?)",
-                (structure_id, session["user"], name, now, now),
+                "INSERT INTO remix_asset_structures(id,user,name,created_at,updated_at,asset_project_id) VALUES(?,?,?,?,?,?)",
+                (structure_id, session["user"], name, now, now, asset_project_id),
             )
+            conn.execute("UPDATE remix_asset_projects SET updated_at=? WHERE id=?", (now, asset_project_id))
     except Exception:
         return jsonify({"error": "已存在同名素材结构"}), 409
     with db_conn() as conn:
@@ -342,10 +460,11 @@ def remix_upload_asset_structure_clips(structure_id):
             duration = max(0.01, float(metadata.get("duration") or 0.01))
             fps = max(1.0, float(metadata.get("fps") or 30))
             conn.execute(
-                "INSERT INTO split_projects(id,mix_project_id,user,name,source_name,source_path,status,duration,width,height,fps,created_at,updated_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO split_projects(id,mix_project_id,user,name,source_name,source_path,status,duration,width,height,fps,created_at,updated_at,asset_project_id) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (item["split_project_id"], SPLIT_LIBRARY_OWNER, session["user"], item["name"], item["original_name"],
-                 item["stored_path"], "library", duration, metadata.get("width"), metadata.get("height"), fps, now, now),
+                 item["stored_path"], "library", duration, metadata.get("width"), metadata.get("height"), fps, now, now,
+                 structure["asset_project_id"]),
             )
             conn.execute(
                 "INSERT INTO split_clips(id,split_project_id,user,start_frame,end_frame,start_seconds,end_seconds,name,stored_path,duration,status,created_at,updated_at) "
@@ -359,6 +478,10 @@ def remix_upload_asset_structure_clips(structure_id):
             )
         conn.execute(
             "UPDATE remix_asset_structures SET updated_at=? WHERE id=? AND user=?", (now, structure_id, session["user"])
+        )
+        conn.execute(
+            "UPDATE remix_asset_projects SET updated_at=? WHERE id=? AND user=?",
+            (now, structure["asset_project_id"], session["user"]),
         )
     return jsonify({"uploaded": len(prepared), "structure": _serialize_asset_structures([structure])[0]}), 201
 
@@ -381,17 +504,26 @@ def remix_asset_structure(structure_id):
 
 @remix_bp.route("/api/remix/split-projects", methods=["GET", "POST"])
 def remix_library_split_projects():
+    asset_project_id = str(request.args.get("asset_project_id") or request.form.get("asset_project_id") or "").strip()
     if request.method == "GET":
+        if not asset_project_id:
+            return jsonify({"split_projects": []})
+        if not _asset_project_row(asset_project_id):
+            return jsonify({"error": "素材项目不存在或无权访问"}), 404
         with db_conn() as conn:
             rows = conn.execute(
-                "SELECT * FROM split_projects WHERE user=? AND status NOT IN ('library','archived') ORDER BY created_at DESC", (session["user"],)
+                "SELECT * FROM split_projects WHERE user=? AND asset_project_id=? "
+                "AND status NOT IN ('library','archived') ORDER BY created_at DESC", (session["user"], asset_project_id)
             ).fetchall()
         return jsonify({"split_projects": [_serialize_split_project(row) for row in rows]})
+    asset_project_id = asset_project_id or _default_asset_project_id(session["user"])
+    if not _asset_project_row(asset_project_id):
+        return jsonify({"error": "素材项目不存在或无权访问"}), 404
     files = [item for item in request.files.getlist("sources") if item and item.filename]
     if not files:
         files = [item for item in request.files.getlist("source") if item and item.filename]
     try:
-        created = _create_split_projects(files)
+        created = _create_split_projects(files, asset_project_id=asset_project_id)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     return jsonify({"split_projects": created, "queued": len(created)}), 202
@@ -717,7 +849,7 @@ def remix_split_projects(project_id):
     if not files:
         files = [item for item in request.files.getlist("source") if item and item.filename]
     try:
-        created = _create_split_projects(files, project_id)
+        created = _create_split_projects(files, project_id, _default_asset_project_id(session["user"]))
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     return jsonify({"split_project": created[0], "split_projects": created, "task_id": created[0]["task_id"], "queued": len(created)}), 202
@@ -1096,6 +1228,8 @@ def remix_archive_split_clips(split_project_id):
         ).fetchone()
         if not structure:
             return jsonify({"error": "素材结构不存在或无权访问"}), 404
+        if split_project.get("asset_project_id") and structure["asset_project_id"] != split_project.get("asset_project_id"):
+            return jsonify({"error": "片段只能保存到同一素材项目内的结构"}), 400
         clips = [dict(item) for item in conn.execute(
             f"SELECT id FROM split_clips WHERE id IN ({placeholders}) AND split_project_id=? AND user=? AND status='done'",
             [*clip_ids, split_project_id, session["user"]],
@@ -1114,6 +1248,40 @@ def remix_archive_split_clips(split_project_id):
             "UPDATE remix_asset_structures SET updated_at=? WHERE id=? AND user=?",
             (_now(), structure_id, session["user"]),
         )
+    return jsonify({"archived": archived, "skipped": len(clip_ids) - archived})
+
+
+@remix_bp.route("/api/remix/asset-structures/<structure_id>/archive", methods=["POST"])
+def remix_archive_unclassified_clips(structure_id):
+    data = request.get_json(silent=True) or {}
+    clip_ids = list(dict.fromkeys(str(item) for item in data.get("clip_ids", []) if item))
+    if not clip_ids:
+        return jsonify({"error": "请选择至少一个未分类片段"}), 400
+    placeholders = ",".join("?" for _ in clip_ids)
+    with db_conn() as conn:
+        structure = conn.execute(
+            "SELECT * FROM remix_asset_structures WHERE id=? AND user=?", (structure_id, session["user"])
+        ).fetchone()
+        if not structure:
+            return jsonify({"error": "素材结构不存在或无权访问"}), 404
+        clips = [dict(item) for item in conn.execute(
+            f"SELECT c.id FROM split_clips c JOIN split_projects p ON p.id=c.split_project_id "
+            f"WHERE c.id IN ({placeholders}) AND c.user=? AND c.status='done' AND p.asset_project_id=?",
+            [*clip_ids, session["user"], structure["asset_project_id"]],
+        ).fetchall()]
+        archived = 0
+        for clip in clips:
+            try:
+                conn.execute(
+                    "INSERT INTO remix_asset_structure_clips(id,structure_id,split_clip_id,user,created_at) VALUES(?,?,?,?,?)",
+                    (uuid.uuid4().hex, structure_id, clip["id"], session["user"], _now()),
+                )
+                archived += 1
+            except Exception:
+                pass
+        now = _now()
+        conn.execute("UPDATE remix_asset_structures SET updated_at=? WHERE id=?", (now, structure_id))
+        conn.execute("UPDATE remix_asset_projects SET updated_at=? WHERE id=?", (now, structure["asset_project_id"]))
     return jsonify({"archived": archived, "skipped": len(clip_ids) - archived})
 
 

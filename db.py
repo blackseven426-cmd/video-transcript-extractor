@@ -1,6 +1,7 @@
 import os
 import time
 import sqlite3
+import uuid
 from config import DB_PATH
 
 
@@ -164,6 +165,20 @@ def init_db():
             "ON split_projects(mix_project_id, created_at DESC)"
         )
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS remix_asset_projects (
+                id TEXT PRIMARY KEY,
+                user TEXT NOT NULL,
+                name TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(user, name)
+            )
+        """)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_remix_asset_projects_user_time "
+            "ON remix_asset_projects(user, updated_at DESC)"
+        )
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS split_markers (
                 id TEXT PRIMARY KEY,
                 split_project_id TEXT NOT NULL,
@@ -252,6 +267,44 @@ def init_db():
             "CREATE INDEX IF NOT EXISTS idx_remix_asset_structure_clips_structure "
             "ON remix_asset_structure_clips(structure_id, created_at DESC)"
         )
+        split_columns = {row["name"] for row in conn.execute("PRAGMA table_info(split_projects)").fetchall()}
+        if "asset_project_id" not in split_columns:
+            conn.execute("ALTER TABLE split_projects ADD COLUMN asset_project_id TEXT")
+        structure_columns = {row["name"] for row in conn.execute("PRAGMA table_info(remix_asset_structures)").fetchall()}
+        if "asset_project_id" not in structure_columns:
+            conn.execute("ALTER TABLE remix_asset_structures ADD COLUMN asset_project_id TEXT")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_split_projects_asset_project "
+            "ON split_projects(user, asset_project_id, created_at DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_remix_asset_structures_asset_project "
+            "ON remix_asset_structures(user, asset_project_id, updated_at DESC)"
+        )
+        legacy_users = [row["user"] for row in conn.execute(
+            "SELECT DISTINCT user FROM remix_asset_structures WHERE asset_project_id IS NULL "
+            "UNION SELECT DISTINCT user FROM split_projects WHERE asset_project_id IS NULL"
+        ).fetchall()]
+        for user in legacy_users:
+            default_project = conn.execute(
+                "SELECT id FROM remix_asset_projects WHERE user=? AND name='未归类素材项目'", (user,)
+            ).fetchone()
+            if not default_project:
+                default_id = uuid.uuid4().hex
+                conn.execute(
+                    "INSERT INTO remix_asset_projects(id,user,name,created_at,updated_at) VALUES(?,?,?,?,?)",
+                    (default_id, user, "未归类素材项目", _now(), _now()),
+                )
+            else:
+                default_id = default_project["id"]
+            conn.execute(
+                "UPDATE remix_asset_structures SET asset_project_id=? WHERE user=? AND asset_project_id IS NULL",
+                (default_id, user),
+            )
+            conn.execute(
+                "UPDATE split_projects SET asset_project_id=? WHERE user=? AND asset_project_id IS NULL",
+                (default_id, user),
+            )
         conn.execute(
             "UPDATE tasks SET status='error', error='服务重启，运行中任务已中断', updated_at=? "
             "WHERE status IN ('queued','running','packing','stopping')",

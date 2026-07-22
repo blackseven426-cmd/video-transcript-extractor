@@ -450,6 +450,62 @@ class RemixApiTests(unittest.TestCase):
         self.assertEqual(imported.status_code, 200)
         self.assertEqual(imported.get_json()["imported"], 2)
 
+    def test_asset_projects_group_structures_and_unclassified_split_clips(self):
+        asset_project = self.client.post("/api/remix/asset-projects", json={"name": "防晒霜夏季素材"})
+        self.assertEqual(asset_project.status_code, 201)
+        asset_project_id = asset_project.get_json()["asset_project"]["id"]
+        structure = self.client.post(
+            "/api/remix/asset-structures", json={"name": "产品展示", "asset_project_id": asset_project_id}
+        )
+        self.assertEqual(structure.status_code, 201)
+        structure_id = structure.get_json()["structure"]["id"]
+        split_id, clip_id, now = uuid.uuid4().hex, uuid.uuid4().hex, remix_routes._now()
+        clip_path = os.path.join(self.temp_dir.name, "unclassified.mp4")
+        with open(clip_path, "wb") as handle:
+            handle.write(b"clip")
+        with db.db_conn() as connection:
+            connection.execute(
+                "INSERT INTO split_projects(id,mix_project_id,user,name,source_name,source_path,status,duration,width,height,fps,created_at,updated_at,asset_project_id) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (split_id, remix_routes.SPLIT_LIBRARY_OWNER, "owner", "源成片", "source.mp4", clip_path, "archived", 1, 720, 1280, 30, now, now, asset_project_id),
+            )
+            connection.execute(
+                "INSERT INTO split_clips(id,split_project_id,user,start_frame,end_frame,start_seconds,end_seconds,name,stored_path,duration,status,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (clip_id, split_id, "owner", 0, 30, 0, 1, "未分类包装片段", clip_path, 1, "done", now, now),
+            )
+        listed = self.client.get("/api/remix/asset-projects").get_json()["asset_projects"]
+        current = next(item for item in listed if item["id"] == asset_project_id)
+        self.assertEqual([item["id"] for item in current["structures"]], [structure_id])
+        self.assertEqual([item["id"] for item in current["unclassified_clips"]], [clip_id])
+        archived = self.client.post(
+            f"/api/remix/asset-structures/{structure_id}/archive", json={"clip_ids": [clip_id]}
+        )
+        self.assertEqual(archived.status_code, 200)
+        self.assertEqual(archived.get_json()["archived"], 1)
+        renamed = self.client.put(
+            f"/api/remix/asset-projects/{asset_project_id}", json={"name": "防晒霜夏季素材（已整理）"}
+        )
+        self.assertEqual(renamed.status_code, 200)
+        self.assertEqual(renamed.get_json()["asset_project"]["name"], "防晒霜夏季素材（已整理）")
+        listed = self.client.get("/api/remix/asset-projects").get_json()["asset_projects"]
+        current = next(item for item in listed if item["id"] == asset_project_id)
+        self.assertFalse(current["unclassified_clips"])
+        self.assertEqual(current["structures"][0]["clip_count"], 1)
+        removed = self.client.delete(f"/api/remix/asset-projects/{asset_project_id}")
+        self.assertEqual(removed.status_code, 200)
+        fallback_id = removed.get_json()["moved_to"]
+        with db.db_conn() as connection:
+            moved_structure = connection.execute(
+                "SELECT asset_project_id FROM remix_asset_structures WHERE id=?", (structure_id,)
+            ).fetchone()
+            moved_source = connection.execute(
+                "SELECT asset_project_id FROM split_projects WHERE id=?", (split_id,)
+            ).fetchone()
+        self.assertEqual(moved_structure["asset_project_id"], fallback_id)
+        self.assertEqual(moved_source["asset_project_id"], fallback_id)
+        self.assertEqual(self.client.delete(f"/api/remix/asset-projects/{fallback_id}").status_code, 409)
+
     def test_failed_split_prepare_can_be_retried_serially(self):
         project = self.create_project()
         split_id, source = self._ready_split_project(project, "可重试源成片")
