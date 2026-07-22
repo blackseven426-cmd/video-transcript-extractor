@@ -157,7 +157,7 @@
         <input class="mix-project-title" value="${escapeHtml(project.name)}" onchange="RemixWorkbench.renameProject(this.value)" aria-label="项目名称">
         <span class="project-meta">${slots.length} 个结构 · ${countClips()} 个片段 · ${spec.audio_assets.length} 条音轨</span>
         <span class="save-state ${state.saving ? 'saving' : ''}">${state.saving ? '保存中…' : '✓ 已保存'}</span>
-        <a class="btn-ghost" href="/remix/splitter?project_id=${encodeURIComponent(state.projectId)}">素材工作台</a>
+        <a class="btn-ghost" href="/remix/splitter?project_id=${encodeURIComponent(state.projectId)}">素材库</a>
         <button class="btn-ghost" onclick="RemixWorkbench.showSettings()">项目设置</button>
       </div>
       <div class="mix-workspace-grid editor-grid">
@@ -187,7 +187,7 @@
 
   function renderClipPool(slot) {
     const visible = slot.clip_assets.filter(clip => clip.name.toLowerCase().includes(state.clipQuery.toLowerCase()));
-    return `<div class="mix-panel-head clip-head"><div><p class="eyebrow">PACKAGED CLIPS</p><h3>${escapeHtml(slot.name)} · 素材库</h3></div><div class="clip-head-actions"><label class="compact-search">⌕<input placeholder="搜索素材" value="${escapeHtml(state.clipQuery)}" oninput="RemixWorkbench.searchClips(this.value)"></label><button class="btn-ghost" onclick="RemixWorkbench.showLibraryImport()">素材库</button><label class="btn-soft file-button">＋ 上传素材<input type="file" multiple accept="video/mp4,video/quicktime,video/webm" onchange="RemixWorkbench.uploadClips(this.files);this.value=''" hidden></label></div></div>
+    return `<div class="mix-panel-head clip-head"><div><p class="eyebrow">PACKAGED CLIPS</p><h3>${escapeHtml(slot.name)} · 素材库</h3></div><div class="clip-head-actions"><label class="compact-search">⌕<input placeholder="搜索素材" value="${escapeHtml(state.clipQuery)}" oninput="RemixWorkbench.searchClips(this.value)"></label><button class="btn-soft" onclick="RemixWorkbench.openAssetLibrary()">前往素材库</button></div></div>
       <div class="slot-config-row editor-slot-config">
         <label>结构名称<input value="${escapeHtml(slot.name)}" onchange="RemixWorkbench.updateSlot('name',this.value)"></label>
         <label>剪辑模式<select onchange="RemixWorkbench.updateEditMode(this.value)"><option value="single" ${slot.edit_mode !== 'smart' ? 'selected' : ''}>单镜头</option><option value="smart" ${slot.edit_mode === 'smart' ? 'selected' : ''}>智能混剪</option></select></label>
@@ -209,7 +209,7 @@
 
   function renderClipEmpty(filtered) {
     if (filtered) return '<div class="empty-state compact">没有匹配的素材</div>';
-    return '<label class="clip-upload-empty compact-upload file-button"><input type="file" multiple accept="video/mp4,video/quicktime,video/webm" onchange="RemixWorkbench.uploadClips(this.files);this.value=\'\'" hidden><span>＋</span><strong>上传包装好的视频片段</strong><small>支持 MP4、MOV、WebM，可多选</small></label>';
+    return '<button class="clip-upload-empty compact-upload" onclick="RemixWorkbench.openAssetLibrary()"><span>＋</span><strong>前往素材库选择或上传片段</strong><small>素材库支持本地上传与已拆分片段复用</small></button>';
   }
 
   function renderAudioPanel(spec, capacity) {
@@ -304,6 +304,7 @@
   function renameProject(name) { state.project.name = name.trim() || '未命名混剪项目'; document.getElementById('editor-project-name').textContent = state.project.name; save(); }
   function selectSlot(id) { state.activeSlotId = id; state.clipQuery = ''; render(); }
   function searchClips(value) { state.clipQuery = value; render(); document.querySelector('.compact-search input')?.focus(); }
+  function openAssetLibrary(){const slot=activeSlot();if(!slot)return toast('请先创建一个结构段','error');location.href=`/remix/splitter?project_id=${encodeURIComponent(state.projectId)}&slot_id=${encodeURIComponent(slot.id)}`;}
 
   function addSlot() {
     const slots = state.project.spec.slots;
@@ -327,7 +328,7 @@
   function dropSlot(targetId){if(!state.dragSlotId||state.dragSlotId===targetId)return;const slots=state.project.spec.slots;const from=slots.findIndex(x=>x.id===state.dragSlotId),to=slots.findIndex(x=>x.id===targetId);const[moved]=slots.splice(from,1);slots.splice(to,0,moved);state.dragSlotId=null;clearPlan();render();save();}
 
   async function upload(kind,slotId,files){if(!files?.length)return;const form=new FormData();form.append('kind',kind);if(slotId)form.append('slot_id',slotId);Array.from(files).forEach(file=>form.append('files',file));toast(`正在检测并上传 ${files.length} 个文件…`);try{const data=await api(`/api/remix/projects/${state.projectId}/media`,{method:'POST',body:form});if(kind==='clip')activeSlot().clip_assets.push(...data.assets);else assignAudioRanges(data.assets);clearPlan();render();await save();toast(`已上传并检测 ${data.assets.length} 个文件`,'success');}catch(error){toast(error.message,'error');}}
-  const uploadClips=files=>upload('clip',state.activeSlotId,files), uploadAudio=files=>upload('audio',null,files);
+  const uploadAudio=files=>upload('audio',null,files);
 
   function updateAsset(kind,id,key,value){const assets=kind==='clip'?activeSlot().clip_assets:state.project.spec.audio_assets;const asset=assets.find(item=>item.id===id);if(asset)asset[key]=value;clearPlan();render();save();}
   function assignAudioRanges(assets){const spec=state.project.spec,slotCount=Math.max(1,spec.slots.length);if(spec.audio_type==='bgm_global'){assets.forEach(audio=>{audio.start_slot=1;audio.end_slot=slotCount;audio.enabled=true;spec.audio_assets.push(audio);});return;}if(!spec.audio_assets.length){assets.forEach((audio,index)=>{if(assets.length<=slotCount){audio.start_slot=Math.floor(index*slotCount/assets.length)+1;audio.end_slot=Math.max(audio.start_slot,Math.floor((index+1)*slotCount/assets.length));}else{audio.start_slot=audio.end_slot=index%slotCount+1;}audio.enabled=true;spec.audio_assets.push(audio);});return;}const enabled=spec.audio_assets.filter(item=>item.enabled!==false),groups=[...new Map(enabled.map(item=>[`${item.start_slot||1}:${item.end_slot||slotCount}`,{start:Number(item.start_slot||1),end:Number(item.end_slot||slotCount)}])).values()],occupied=new Set();groups.forEach(group=>{for(let i=group.start;i<=group.end;i++)occupied.add(i);});assets.forEach((audio,index)=>{const available=Array.from({length:slotCount},(_,i)=>i+1).find(slot=>!occupied.has(slot));const group=available?{start:available,end:available}:groups[index%Math.max(1,groups.length)]||{start:1,end:slotCount};audio.start_slot=group.start;audio.end_slot=group.end;audio.enabled=true;spec.audio_assets.push(audio);if(available){occupied.add(available);groups.push(group);}});}
@@ -365,6 +366,6 @@
   function formatSize(bytes){if(!bytes)return'—';return bytes>1048576?`${(bytes/1048576).toFixed(1)} MB`:`${Math.ceil(bytes/1024)} KB`;}
   function formatDuration(seconds){if(!seconds)return'—';const value=Math.round(seconds);return `${Math.floor(value/60)}:${String(value%60).padStart(2,'0')}`;}
 
-  window.RemixWorkbench={open,save,renameProject,selectSlot,searchClips,addSlot,importSlot,removeSlot,updateSlot,updateEditMode,updateShotCount,updateSpec,updateAudioMode,dragStart,dropSlot,uploadClips,uploadAudio,uploadWatermark,updateAsset,updateAudioRange,deleteAsset,deleteWatermark,toggleAudio,plan,toggleSelection,setPreviewSort,setPreviewTagFilter,setReviewTag,startRender,showLibraryImport,importLibraryStructure,showSettings,closeModal,saveSettings};
+  window.RemixWorkbench={open,save,renameProject,selectSlot,searchClips,openAssetLibrary,addSlot,importSlot,removeSlot,updateSlot,updateEditMode,updateShotCount,updateSpec,updateAudioMode,dragStart,dropSlot,uploadAudio,uploadWatermark,updateAsset,updateAudioRange,deleteAsset,deleteWatermark,toggleAudio,plan,toggleSelection,setPreviewSort,setPreviewTagFilter,setReviewTag,startRender,showLibraryImport,importLibraryStructure,showSettings,closeModal,saveSettings};
   window.addEventListener('DOMContentLoaded',open);
 })();

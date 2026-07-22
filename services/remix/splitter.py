@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import subprocess
 import threading
@@ -11,6 +12,7 @@ from db import db_conn
 
 
 _PREPARE_BATCH_LOCK = threading.Lock()
+_FRAME_CACHE_LOCK = threading.Lock()
 
 
 def _now():
@@ -35,7 +37,7 @@ def _mark_task(task_id, **fields):
 
 
 def prepare_split_project(split_project_id, task_id, proxy_path, thumbnails_dir):
-    """生成可快速浏览的代理视频和固定数量的时间轴缩略图。"""
+    """生成可快速浏览的代理视频和高密度 PNG 时间轴缩略图。"""
     _mark_task(task_id, status="running", done=0)
     try:
         with db_conn() as conn:
@@ -51,16 +53,24 @@ def prepare_split_project(split_project_id, task_id, proxy_path, thumbnails_dir)
         os.makedirs(thumbnails_dir, exist_ok=True)
         duration = max(0.01, float(project["duration"] or 0))
         fps = max(1.0, float(project["fps"] or 30))
-        thumbnail_count = 12
+        thumbnail_count = min(180, max(12, int(math.ceil(duration * 4))))
+        sample_rate = max(1 / duration, (thumbnail_count - 1) / duration)
+        target_pattern = os.path.join(thumbnails_dir, "%04d.png")
+        _run([
+            "ffmpeg", "-y", "-i", project["source_path"], "-map", "0:v:0",
+            "-vf", f"fps={sample_rate:.9f},scale=160:-2", "-frames:v", str(thumbnail_count),
+            "-c:v", "png", "-threads", "1", "-start_number", "0", target_pattern,
+        ], timeout=600)
         thumbnails = []
         for index in range(thumbnail_count):
-            seconds = min(max(0.0, duration - 1 / fps), duration * index / max(1, thumbnail_count - 1))
-            target = os.path.join(thumbnails_dir, f"{index:02d}.jpg")
-            _run([
-                "ffmpeg", "-y", "-ss", f"{seconds:.3f}", "-i", project["source_path"],
-                "-frames:v", "1", "-vf", "scale=240:-2", "-q:v", "4", target,
-            ], timeout=180)
-            thumbnails.append({"time": round(seconds, 3), "path": target})
+            target = os.path.join(thumbnails_dir, f"{index:04d}.png")
+            if os.path.isfile(target):
+                thumbnails.append({
+                    "time": round(min(duration, duration * index / max(1, thumbnail_count - 1)), 3),
+                    "path": target,
+                })
+        if not thumbnails:
+            raise RuntimeError("时间轴缩略图未生成")
         with db_conn() as conn:
             conn.execute(
                 "UPDATE split_projects SET status='ready',proxy_path=?,thumbnails_json=?,error=NULL,updated_at=? WHERE id=?",
@@ -86,6 +96,43 @@ def prepare_split_batch(jobs):
                 job["proxy_path"],
                 job["thumbnails_dir"],
             )
+
+
+def generate_frame_strip(source_path, duration, fps, center_frame, output_dir, radius=6):
+    """缓存当前定位点附近的真实连续帧，供帧级切点调整使用。"""
+    fps = max(1.0, float(fps or 30))
+    total_frames = max(1, int(math.ceil(float(duration or 0) * fps)))
+    center_frame = min(max(0, int(center_frame)), total_frames - 1)
+    start_frame = max(0, center_frame - max(1, int(radius)))
+    end_frame = min(total_frames - 1, center_frame + max(1, int(radius)))
+    frame_numbers = list(range(start_frame, end_frame + 1))
+    os.makedirs(output_dir, exist_ok=True)
+    targets = [os.path.join(output_dir, f"{frame_number:09d}.png") for frame_number in frame_numbers]
+    if not all(os.path.isfile(path) for path in targets):
+        with _FRAME_CACHE_LOCK:
+            if not all(os.path.isfile(path) for path in targets):
+                _run([
+                    "ffmpeg", "-y", "-i", source_path, "-ss", f"{start_frame / fps:.6f}",
+                    "-map", "0:v:0", "-frames:v", str(len(frame_numbers)),
+                    "-vf", "scale=160:-2", "-c:v", "png", "-threads", "1",
+                    "-start_number", str(start_frame), os.path.join(output_dir, "%09d.png"),
+                ], timeout=300)
+    return [{"frame_number": frame_number, "time_seconds": round(frame_number / fps, 6), "path": path}
+            for frame_number, path in zip(frame_numbers, targets)]
+
+
+def ensure_clip_poster(media_path, poster_path):
+    """为已导出片段生成可稳定展示的 PNG 封面。"""
+    if os.path.isfile(poster_path):
+        return poster_path
+    with _FRAME_CACHE_LOCK:
+        if not os.path.isfile(poster_path):
+            os.makedirs(os.path.dirname(poster_path), exist_ok=True)
+            _run([
+                "ffmpeg", "-y", "-ss", "0", "-i", media_path, "-map", "0:v:0",
+                "-frames:v", "1", "-vf", "scale=320:-2", "-c:v", "png", "-threads", "1", poster_path,
+            ], timeout=180)
+    return poster_path
 
 
 def export_split_clips(split_project_id, task_id, source_path, clip_jobs):

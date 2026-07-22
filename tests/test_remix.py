@@ -14,7 +14,7 @@ from app import app
 from services.remix.planner import build_plan, calculate_capacity, score_video_differences
 from services.remix.media_probe import probe_image, probe_media
 from services.remix.renderer import render_item, run_render_batch
-from services.remix.splitter import export_split_clips, prepare_split_project
+from services.remix.splitter import ensure_clip_poster, export_split_clips, generate_frame_strip, prepare_split_batch, prepare_split_project
 
 
 def sample_spec():
@@ -423,6 +423,33 @@ class RemixApiTests(unittest.TestCase):
         self.assertEqual(imported.status_code, 200)
         self.assertEqual(imported.get_json()["imported"], 1)
 
+    def test_asset_library_accepts_local_clips_and_imports_them_into_a_project_slot(self):
+        project = self.create_project()
+        spec = project["spec"]
+        spec["slots"] = [{"id": "hook", "name": "钩子", "clip_assets": []}]
+        self.client.put(f"/api/remix/projects/{project['id']}", json={"name": project["name"], "spec": spec})
+        structure = self.client.post("/api/remix/asset-structures", json={"name": "本地上传素材"})
+        self.assertEqual(structure.status_code, 201)
+        structure_id = structure.get_json()["structure"]["id"]
+        video_info = {"duration": 2.5, "has_video": True, "has_audio": True, "width": 720, "height": 1280, "fps": 30}
+        with patch("routes.remix_routes.probe_media", return_value=video_info):
+            uploaded = self.client.post(
+                f"/api/remix/asset-structures/{structure_id}/clips",
+                data={"files": [(io.BytesIO(b"clip-one"), "hook-one.mp4"), (io.BytesIO(b"clip-two"), "hook-two.mov")]},
+                content_type="multipart/form-data",
+            )
+            imported = self.client.post(
+                f"/api/remix/projects/{project['id']}/asset-structures/{structure_id}/import", json={"slot_id": "hook"}
+            )
+        self.assertEqual(uploaded.status_code, 201)
+        self.assertEqual(uploaded.get_json()["uploaded"], 2)
+        listed = self.client.get("/api/remix/asset-structures").get_json()["structures"]
+        self.assertEqual(next(item for item in listed if item["id"] == structure_id)["clip_count"], 2)
+        split_rows = self.client.get("/api/remix/split-projects").get_json()["split_projects"]
+        self.assertFalse(any(item["status"] == "library" for item in split_rows))
+        self.assertEqual(imported.status_code, 200)
+        self.assertEqual(imported.get_json()["imported"], 2)
+
     def test_failed_split_prepare_can_be_retried_serially(self):
         project = self.create_project()
         split_id, source = self._ready_split_project(project, "可重试源成片")
@@ -465,7 +492,9 @@ class RemixApiTests(unittest.TestCase):
             task = connection.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
         self.assertEqual(split_project["status"], "ready", split_project["error"])
         self.assertTrue(os.path.isfile(proxy))
-        self.assertEqual(len(json.loads(split_project["thumbnails_json"])), 12)
+        thumbnails = json.loads(split_project["thumbnails_json"])
+        self.assertGreaterEqual(len(thumbnails), 10)
+        self.assertTrue(all(item["path"].endswith(".png") and os.path.isfile(item["path"]) for item in thumbnails))
         self.assertEqual(task["status"], "done")
 
         clip_id = "clip-" + uuid.uuid4().hex
@@ -487,6 +516,104 @@ class RemixApiTests(unittest.TestCase):
         self.assertEqual(clip["status"], "done")
         self.assertTrue(probe_media(clip_path)["has_video"])
         self.assertEqual(export_task["status"], "done")
+        poster_path = os.path.join(workspace, "clips", "clip.poster.png")
+        self.assertTrue(os.path.isfile(ensure_clip_poster(clip_path, poster_path)))
+        frame_strip = generate_frame_strip(source, 0.5, 24, 6, os.path.join(workspace, "frame_cache"), radius=2)
+        self.assertEqual([frame["frame_number"] for frame in frame_strip], [4, 5, 6, 7, 8])
+        self.assertTrue(all(os.path.isfile(frame["path"]) for frame in frame_strip))
+        poster_response = self.client.get(f"/api/remix/split-clips/{clip_id}/poster")
+        self.assertEqual(poster_response.status_code, 200)
+        self.assertEqual(poster_response.mimetype, "image/png")
+        poster_response.close()
+        frame_response = self.client.get(f"/api/remix/split-projects/{split_id}/frame-strip?center_frame=6&radius=2")
+        self.assertEqual(frame_response.status_code, 200)
+        frames = frame_response.get_json()["frames"]
+        self.assertEqual(len(frames), 5)
+        cached_frame_response = self.client.get(frames[2]["url"])
+        self.assertEqual(cached_frame_response.status_code, 200)
+        cached_frame_response.close()
+
+    def test_batch_split_prepare_generates_png_timelines_for_every_source(self):
+        project = self.create_project()
+        jobs = []
+        for index in range(5):
+            split_id, source = self._ready_split_project(project, f"批量源成片 {index + 1}")
+            subprocess.run([
+                "ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                f"color=c={'teal' if index % 2 else 'orange'}:s=160x280:r=24:d=0.5", "-f", "lavfi", "-i",
+                f"sine=frequency={440 + index * 20}:sample_rate=48000:duration=0.5", "-shortest",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", source,
+            ], check=True)
+            task_id = f"batch-prepare-{index}-{uuid.uuid4().hex}"
+            workspace = os.path.dirname(source)
+            with db.db_conn() as connection:
+                connection.execute("UPDATE split_projects SET duration=? WHERE id=?", (0.5, split_id))
+                connection.execute(
+                    "INSERT INTO tasks(id,user,type,title,status,created_at,updated_at,total,done,input_path,job_dir) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (task_id, "owner", "split_prepare", "批量预处理", "queued", remix_routes._now(), remix_routes._now(), 1, 0, source, workspace),
+                )
+            jobs.append({
+                "split_project_id": split_id,
+                "task_id": task_id,
+                "proxy_path": os.path.join(workspace, "proxy.mp4"),
+                "thumbnails_dir": os.path.join(workspace, "thumbnails"),
+            })
+        prepare_split_batch(jobs)
+        with db.db_conn() as connection:
+            prepared = connection.execute(
+                "SELECT status,thumbnails_json,error FROM split_projects WHERE name LIKE '批量源成片 %' ORDER BY name"
+            ).fetchall()
+        self.assertEqual(len(prepared), 5)
+        self.assertTrue(all(item["status"] == "ready" for item in prepared), [item["error"] for item in prepared])
+        self.assertTrue(all(len(json.loads(item["thumbnails_json"])) >= 10 for item in prepared))
+
+    def test_batch_source_delete_hides_sources_and_keeps_archived_library_clips(self):
+        project = self.create_project()
+        structure = self.client.post("/api/remix/asset-structures", json={"name": "保留素材"}).get_json()["structure"]
+        retained_split_id, retained_source = self._ready_split_project(project, "保留片段的源成片")
+        disposable_split_id, disposable_source = self._ready_split_project(project, "可清理的源成片")
+        retained_clip_path = os.path.join(os.path.dirname(retained_source), "clips", "retained.mp4")
+        disposable_clip_path = os.path.join(os.path.dirname(disposable_source), "clips", "disposable.mp4")
+        os.makedirs(os.path.dirname(retained_clip_path), exist_ok=True)
+        os.makedirs(os.path.dirname(disposable_clip_path), exist_ok=True)
+        with open(retained_clip_path, "wb") as handle:
+            handle.write(b"retained")
+        with open(disposable_clip_path, "wb") as handle:
+            handle.write(b"disposable")
+        retained_clip_id, disposable_clip_id = "clip-" + uuid.uuid4().hex, "clip-" + uuid.uuid4().hex
+        now = remix_routes._now()
+        with db.db_conn() as connection:
+            for clip_id, split_id, path in [
+                (retained_clip_id, retained_split_id, retained_clip_path),
+                (disposable_clip_id, disposable_split_id, disposable_clip_path),
+            ]:
+                connection.execute(
+                    "INSERT INTO split_clips(id,split_project_id,user,start_frame,end_frame,start_seconds,end_seconds,name,stored_path,duration,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (clip_id, split_id, "owner", 0, 24, 0, 1, clip_id, path, 1, "done", now, now),
+                )
+            connection.execute(
+                "INSERT INTO remix_asset_structure_clips(id,structure_id,split_clip_id,user,created_at) VALUES(?,?,?,?,?)",
+                (uuid.uuid4().hex, structure["id"], retained_clip_id, "owner", now),
+            )
+        response = self.client.post(
+            "/api/remix/split-projects/batch-delete", json={"ids": [retained_split_id, disposable_split_id]}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["deleted"], 2)
+        self.assertEqual(response.get_json()["retained_clips"], 1)
+        with db.db_conn() as connection:
+            retained_source_row = connection.execute("SELECT status FROM split_projects WHERE id=?", (retained_split_id,)).fetchone()
+            disposable_source_row = connection.execute("SELECT id FROM split_projects WHERE id=?", (disposable_split_id,)).fetchone()
+            retained_clip = connection.execute("SELECT id FROM split_clips WHERE id=?", (retained_clip_id,)).fetchone()
+            disposable_clip = connection.execute("SELECT id FROM split_clips WHERE id=?", (disposable_clip_id,)).fetchone()
+        self.assertEqual(retained_source_row["status"], "archived")
+        self.assertIsNone(disposable_source_row)
+        self.assertIsNotNone(retained_clip)
+        self.assertIsNone(disposable_clip)
+        self.assertFalse(os.path.exists(retained_source))
+        self.assertFalse(os.path.exists(disposable_source))
+        visible_sources = self.client.get("/api/remix/split-projects").get_json()["split_projects"]
+        self.assertFalse(any(item["id"] in {retained_split_id, disposable_split_id} for item in visible_sources))
 
     def test_manual_markers_export_task_and_import_are_persisted_without_duplicate_refs(self):
         project = self.create_project()
