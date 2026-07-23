@@ -1,6 +1,7 @@
 (function () {
   const state = {loaded: false, projects: [], query: ''};
   const root = () => document.getElementById('remix-root');
+  const notify = (message, tone) => typeof window.showToast === 'function' ? window.showToast(message, tone) : window.alert(message);
   const escapeHtml = value => String(value ?? '').replace(/[&<>'"]/g, char => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;',
   })[char]);
@@ -79,7 +80,7 @@
     try {
       const data = await api('/api/remix/projects', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(Object.fromEntries(new FormData(event.target).entries()))});
       location.href = `/web/remix-project.html?project_id=${data.project.id}`;
-    } catch (error) { showToast(error.message, 'error'); }
+    } catch (error) { notify(error.message, 'error'); }
   }
 
   async function deleteProject(id, encodedName) {
@@ -88,8 +89,8 @@
     try {
       await api(`/api/remix/projects/${id}`, {method: 'DELETE'});
       state.projects = state.projects.filter(project => project.id !== id);
-      render(); showToast('项目及本地文件已删除', 'success');
-    } catch (error) { showToast(error.message, 'error'); }
+      render(); notify('项目及本地文件已删除', 'success');
+    } catch (error) { notify(error.message, 'error'); }
   }
 
   window.RemixWorkbench = {open, search, showCreateModal, closeModal, createProject, deleteProject};

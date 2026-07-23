@@ -324,7 +324,7 @@ function statusText(s) {
   return ({queued:'排队中', running:'处理中', packing:'打包中', stopping:'停止中', done:'已完成', partial:'部分完成', error:'失败'})[s] || s;
 }
 function taskTypeText(type) {
-  return ({extract:'文案提取', structure:'文案结构化', script_gen:'脚本生成', auto_edit:'自动剪辑', remix_final:'混剪成片', split_prepare:'画面拆分预处理', split_export:'画面拆分导出'})[type] || type;
+  return ({extract:'文案提取', structure:'文案结构化', script_gen:'脚本生成', auto_edit:'旧版自动剪辑', remix_final:'混剪成片', split_prepare:'画面拆分预处理', split_export:'画面拆分导出'})[type] || type;
 }
 async function openRemixTask(id) {
   try {
@@ -1313,200 +1313,6 @@ function escHtml(s) {
 }
 
 // ── 自动剪辑 ──
-let editSessionId = '';
-let editSegments = [];  // [{环节, 内容, asset_path, asset_name}]
-let editJobId = null, editEs = null;
-
-function editUploadScript() {
-  const fi = document.getElementById('edit-file');
-  if (!fi.files.length) return;
-  const fd = new FormData();
-  fd.append('file', fi.files[0]);
-  const dl = document.getElementById('edit-drop-label');
-  dl.textContent = '解析中…';
-  fetch('/edit_parse', { method: 'POST', body: fd })
-    .then(r => r.json())
-    .then(d => {
-      if (d.error) { dl.textContent = d.error; return; }
-      dl.textContent = fi.files[0].name;
-      document.getElementById('edit-drop').classList.add('has-file');
-      editRenderScriptList(d.scripts);
-    })
-    .catch(e => { dl.textContent = '上传失败: ' + e; });
-}
-
-function editRenderScriptList(scripts) {
-  const wrap = document.getElementById('edit-script-list-wrap');
-  const body = document.getElementById('edit-script-body');
-  if (!scripts.length) { wrap.style.display = 'none'; return; }
-  wrap.style.display = '';
-  body.innerHTML = scripts.map(s =>
-    `<tr>
-      <td>${escHtml(String(s['序号']))}</td>
-      <td style="white-space:nowrap;color:var(--primary)">${escHtml(s['结构序列'])}</td>
-      <td class="td-transcript">${escHtml(s['脚本'])}</td>
-      <td>${escHtml(String(s['字数']))}</td>
-      <td><button class="copy-btn" onclick="editSelectScript(${s.index})">选择</button></td>
-    </tr>`
-  ).join('');
-  // 存储脚本数据供后续使用
-  window._editScripts = scripts;
-}
-
-function editSelectScript(index) {
-  const s = window._editScripts[index];
-  if (!s || !s['分段']) { alert('该脚本没有分段数据'); return; }
-  fetch('/edit_segments', {
-    method: 'POST',
-    headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({ segment_text: s['分段'] })
-  })
-    .then(r => r.json())
-    .then(d => {
-      if (d.error) { alert(d.error); return; }
-      editSessionId = Math.random().toString(36).slice(2, 14);
-      editSegments = d.segments.map(seg => ({...seg, asset_path: '', asset_name: ''}));
-      editRenderSegments();
-    });
-}
-
-function editRenderSegments() {
-  const wrap = document.getElementById('edit-segments-wrap');
-  const list = document.getElementById('edit-segments-list');
-  wrap.style.display = '';
-  list.innerHTML = editSegments.map((seg, i) => {
-    const hasAsset = !!seg.asset_path;
-    return `<div class="edit-seg-card">
-      <div class="edit-seg-header">
-        <span class="edit-seg-label">${escHtml(seg['环节'])}</span>
-        <span class="edit-seg-text">${escHtml(seg['内容'])}</span>
-      </div>
-      <div class="edit-seg-upload">
-        <input type="file" id="edit-asset-${i}" accept="video/*" style="display:none"
-               onchange="editUploadAsset(${i})">
-        <div class="edit-seg-drop ${hasAsset ? 'has-file' : ''}"
-             onclick="document.getElementById('edit-asset-${i}').click()">
-          <span>${hasAsset ? '✅ ' + escHtml(seg.asset_name) : '点击上传视频素材'}</span>
-        </div>
-      </div>
-    </div>`;
-  }).join('');
-  editUpdateStartBtn();
-}
-
-function editUploadAsset(index) {
-  const fi = document.getElementById('edit-asset-' + index);
-  if (!fi.files.length) return;
-  const fd = new FormData();
-  fd.append('file', fi.files[0]);
-  fd.append('session_id', editSessionId);
-  fd.append('label', editSegments[index]['环节']);
-  fd.append('index', String(index));
-  const card = fi.closest('.edit-seg-card');
-  const drop = card.querySelector('.edit-seg-drop span');
-  drop.textContent = '上传中…';
-  fetch('/edit_upload_asset', { method: 'POST', body: fd })
-    .then(r => r.json())
-    .then(d => {
-      if (d.error) { drop.textContent = d.error; return; }
-      editSessionId = d.session_id;
-      editSegments[index].asset_path = d.path;
-      editSegments[index].asset_name = d.filename;
-      editRenderSegments();
-    })
-    .catch(e => { drop.textContent = '上传失败'; });
-}
-
-function editUpdateStartBtn() {
-  const btn = document.getElementById('btn-edit-start');
-  const allReady = editSegments.length > 0 && editSegments.every(s => s.asset_path);
-  btn.disabled = !allReady;
-  btn.style.opacity = allReady ? '1' : '0.5';
-}
-
-function startAutoEdit() {
-  if (!editSegments.length) return;
-  const canvasVal = document.getElementById('edit-canvas').value.split('x');
-  const capcutUrl = document.getElementById('edit-capcut-url').value.trim();
-  const config = {
-    segments: editSegments.map(s => ({
-      '环节': s['环节'],
-      '内容': s['内容'],
-      asset_path: s.asset_path,
-    })),
-    voice: document.getElementById('edit-voice').value,
-    canvas: { width: parseInt(canvasVal[0]), height: parseInt(canvasVal[1]) },
-  };
-  if (capcutUrl) config.capcut_url = capcutUrl;
-
-  document.getElementById('edit-log').innerHTML = '';
-  document.getElementById('edit-bar').style.width = '0%';
-  document.getElementById('edit-text').textContent = '初始化…';
-  document.getElementById('btn-edit-start').disabled = true;
-  document.getElementById('btn-edit-stop').style.display = 'inline-block';
-
-  fetch('/edit_start', {
-    method: 'POST',
-    headers: {'Content-Type':'application/json'},
-    body: JSON.stringify(config)
-  })
-    .then(r => r.json())
-    .then(data => {
-      if (data.error || !data.job_id) {
-        alert(data.error || '启动失败');
-        document.getElementById('btn-edit-start').disabled = false;
-        document.getElementById('btn-edit-stop').style.display = 'none';
-        return;
-      }
-      editJobId = data.job_id;
-      editEs = new EventSource('/stream/' + editJobId);
-      editEs.onmessage = function(e) {
-        const msg = JSON.parse(e.data);
-        if (msg.type === 'log') {
-          const div = document.createElement('div');
-          div.className = 'log-' + (msg.level || 'info');
-          div.textContent = msg.msg;
-          const box = document.getElementById('edit-log');
-          box.appendChild(div);
-          box.scrollTop = box.scrollHeight;
-        } else if (msg.type === 'progress') {
-          const pct = msg.total ? (msg.current / msg.total * 100) : 0;
-          document.getElementById('edit-bar').style.width = pct + '%';
-          document.getElementById('edit-text').textContent = `处理中 ${msg.current}/${msg.total}`;
-        } else if (msg.type === 'done') {
-          editEs.close();
-          document.getElementById('btn-edit-start').disabled = false;
-          document.getElementById('btn-edit-stop').style.display = 'none';
-          document.getElementById('edit-bar').style.width = '100%';
-          document.getElementById('edit-text').textContent = '✅ 草稿生成完成！可在剪映中打开';
-        }
-      };
-    });
-}
-
-function genToEdit(rowNum) {
-  const row = (window._genRows || {})[rowNum];
-  if (!row || !row['分段']) { alert('该脚本没有分段数据'); return; }
-  fetch('/edit_segments', {
-    method: 'POST',
-    headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({ segment_text: row['分段'] })
-  })
-    .then(r => r.json())
-    .then(d => {
-      if (d.error) { alert(d.error); return; }
-      switchView('edit');
-      editSessionId = Math.random().toString(36).slice(2, 14);
-      editSegments = d.segments.map(seg => ({...seg, asset_path: '', asset_name: ''}));
-      editRenderSegments();
-    });
-}
-
-function stopAutoEdit() {
-  if (editJobId) fetch('/stop/' + editJobId, { method: 'POST' });
-  document.getElementById('edit-text').textContent = '正在停止…';
-}
-
 // ── Pipeline 工作流 ──
 const pipeline = {
   extractOutput: null,
@@ -1683,10 +1489,11 @@ async function loadHomeDashboard() {
   const taskList = document.getElementById('home-task-list');
   if (!taskList) return;
   try {
-    const [taskData, projectData, artifactData] = await Promise.all([
+    const [taskData, projectData, artifactData, storageData] = await Promise.all([
       fetch('/tasks').then(r => r.json()),
       fetch('/api/remix/projects').then(r => r.json()),
       fetch('/api/remix/artifacts').then(r => r.json()),
+      fetch('/api/workspace-storage').then(r => r.ok ? r.json() : null),
     ]);
     const tasks = taskData.tasks || [];
     const projects = projectData.projects || [];
@@ -1695,6 +1502,7 @@ async function loadHomeDashboard() {
     document.getElementById('metric-projects').textContent = projects.length;
     document.getElementById('metric-artifacts').textContent = loadArtifacts().length + remixArtifacts.length;
     document.getElementById('metric-capacity').textContent = projects[0]?.capacity || 0;
+    updateWorkspaceStorage(storageData);
     taskList.innerHTML = tasks.length ? tasks.slice(0, 5).map(task => {
       const value = task.total ? Math.min(100, Math.round((task.done || 0) / task.total * 100)) : (task.status === 'done' ? 100 : 0);
       return `<button class="home-task-row" onclick="switchView('tasks');loadTasks()">
@@ -1715,6 +1523,22 @@ function formatArtifactSize(bytes) {
   if (value < 1024 * 1024) return (value / 1024).toFixed(1) + ' KB';
   if (value < 1024 * 1024 * 1024) return (value / 1024 / 1024).toFixed(1) + ' MB';
   return (value / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+}
+
+function updateWorkspaceStorage(storage) {
+  const value = document.getElementById('workspace-storage-value');
+  const detail = document.getElementById('workspace-storage-detail');
+  const meter = document.getElementById('workspace-storage-meter');
+  const card = document.getElementById('workspace-storage-card');
+  if (!value || !detail || !meter || !card || !storage) return;
+  const total = Number(storage.total_bytes || 0);
+  const free = Number(storage.free_bytes || 0);
+  const usedPercent = total ? Math.min(100, Math.round((1 - free / total) * 100)) : 0;
+  value.textContent = `剩余 ${formatArtifactSize(free)} / ${formatArtifactSize(total)}`;
+  detail.textContent = `AI HUB 已用 ${formatArtifactSize(storage.workspace_bytes || 0)}`;
+  meter.style.width = `${Math.max(3, usedPercent)}%`;
+  card.classList.toggle('storage-warning', storage.status === 'warning');
+  card.classList.toggle('storage-danger', storage.status === 'danger');
 }
 
 async function deleteRemixArtifact(id) {

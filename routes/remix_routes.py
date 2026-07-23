@@ -12,7 +12,7 @@ from datetime import datetime
 
 from flask import Blueprint, jsonify, request, send_file, send_from_directory, session
 
-from config import REMIX_MEDIA_DIR, REMIX_OUTPUT_DIR, REMIX_SPLIT_DIR
+from config import MAX_MEDIA_FILES_PER_REQUEST, MAX_SOURCE_FILES_PER_REQUEST, REMIX_MEDIA_DIR, REMIX_OUTPUT_DIR, REMIX_SPLIT_DIR
 from db import db_conn
 from services.remix.media_probe import probe_image, probe_media
 from services.remix.planner import build_plan, calculate_capacity, score_video_differences
@@ -31,6 +31,14 @@ VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm"}
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".aac", ".flac"}
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 SPLIT_LIBRARY_OWNER = "__asset_library__"
+
+
+@remix_bp.route("/remix")
+def remix_list_page():
+    return send_from_directory(
+        os.path.join(os.path.dirname(os.path.dirname(__file__)), "web"),
+        "remix-list.html",
+    )
 
 
 def _now():
@@ -198,6 +206,8 @@ def _serialize_asset_projects(rows):
 def _create_split_projects(files, source_project_id=None, asset_project_id=None):
     if not files:
         raise ValueError("请选择至少一条源成片")
+    if len(files) > MAX_SOURCE_FILES_PER_REQUEST:
+        raise ValueError(f"一次最多导入 {MAX_SOURCE_FILES_PER_REQUEST} 条源成片")
     created, jobs = [], []
     owner_id = source_project_id or SPLIT_LIBRARY_OWNER
     asset_project_id = asset_project_id or _default_asset_project_id(session["user"])
@@ -645,6 +655,8 @@ def remix_upload_media(project_id):
     files = request.files.getlist("files")
     if not files:
         return jsonify({"error": "请选择文件"}), 400
+    if len(files) > MAX_MEDIA_FILES_PER_REQUEST:
+        return jsonify({"error": f"一次最多上传 {MAX_MEDIA_FILES_PER_REQUEST} 个素材"}), 400
     if kind == "watermark" and len(files) != 1:
         return jsonify({"error": "一次只能上传一张水印图片"}), 400
 

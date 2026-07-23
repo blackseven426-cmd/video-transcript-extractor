@@ -2,16 +2,23 @@ import os
 import csv
 import json
 import hmac
+import time
 from functools import wraps
 
 import openpyxl
 from flask import session, request, jsonify, redirect, url_for
+from werkzeug.security import check_password_hash, generate_password_hash
 
-from config import USERS_FILE
+from config import LOGIN_LOCK_SECONDS, LOGIN_MAX_FAILURES, LOGIN_WINDOW_SECONDS, TRUST_PROXY_HEADERS, USERS_FILE
+from db import add_security_event
+
+
+REMIX_TASK_TYPES = frozenset({"remix_final", "split_prepare", "split_export"})
+_login_failures = {}
 
 
 def _platform_users():
-    raw = os.getenv("PLATFORM_USERS", "admin:admin123")
+    raw = os.getenv("PLATFORM_USERS", "")
     users = {}
     for item in raw.split(","):
         if ":" in item:
@@ -65,9 +72,95 @@ def _parse_user_table(path):
     return users
 
 
+def password_is_hashed(value):
+    return str(value or "").startswith(("scrypt:", "pbkdf2:", "argon2:"))
+
+
+def password_hash(password):
+    return generate_password_hash(password)
+
+
+def legacy_password_users():
+    return [username for username, value in _platform_users().items() if not password_is_hashed(value)]
+
+
+def _upgrade_saved_password(username, password):
+    if not os.path.exists(USERS_FILE):
+        return
+    try:
+        with open(USERS_FILE, "r", encoding="utf-8") as f:
+            users = json.load(f)
+        if users.get(username) == password:
+            users[username] = password_hash(password)
+            _save_platform_users(users)
+    except Exception:
+        pass
+
+
 def check_password(username, password):
     expected = _platform_users().get(username)
-    return bool(expected) and hmac.compare_digest(expected, password or "")
+    if not expected:
+        return False
+    if password_is_hashed(expected):
+        try:
+            return check_password_hash(expected, password or "")
+        except ValueError:
+            return False
+    matched = hmac.compare_digest(str(expected), password or "")
+    if matched:
+        _upgrade_saved_password(username, password or "")
+    return matched
+
+
+def client_identity():
+    if TRUST_PROXY_HEADERS:
+        forwarded = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+        if forwarded:
+            return forwarded
+    return request.remote_addr or "unknown"
+
+
+def login_is_locked(username):
+    key = f"{client_identity()}:{username}"
+    state = _login_failures.get(key)
+    return bool(state and state.get("locked_until", 0) > time.time())
+
+
+def register_login_failure(username):
+    key, now = f"{client_identity()}:{username}", time.time()
+    state = _login_failures.get(key, {"attempts": []})
+    attempts = [item for item in state["attempts"] if now - item < LOGIN_WINDOW_SECONDS]
+    attempts.append(now)
+    locked_until = now + LOGIN_LOCK_SECONDS if len(attempts) >= LOGIN_MAX_FAILURES else 0
+    _login_failures[key] = {"attempts": attempts, "locked_until": locked_until}
+    return bool(locked_until)
+
+
+def clear_login_failures(username):
+    _login_failures.pop(f"{client_identity()}:{username}", None)
+
+
+def _remix_only_users():
+    return {
+        username.strip()
+        for username in os.getenv("REMIX_ONLY_USERS", "").split(",")
+        if username.strip()
+    }
+
+
+def user_role(username):
+    if username == "admin":
+        return "admin"
+    return "remix_only" if username in _remix_only_users() else "internal"
+
+
+def is_remix_only():
+    username = session.get("user", "")
+    return bool(username) and (session.get("role") == "remix_only" or user_role(username) == "remix_only")
+
+
+def task_is_remix_related(task):
+    return bool(task) and task.get("type") in REMIX_TASK_TYPES
 
 
 def login_required(fn):
@@ -84,4 +177,6 @@ def login_required(fn):
 def user_can_access(job_id):
     from db import get_task
     task = get_task(job_id)
-    return task and (task["user"] == session.get("user") or session.get("user") == "admin")
+    if not task or (task["user"] != session.get("user") and session.get("user") != "admin"):
+        return False
+    return not is_remix_only() or task_is_remix_related(task)

@@ -9,7 +9,11 @@ import zipfile
 from unittest.mock import patch
 
 import db
+import auth
 import routes.remix_routes as remix_routes
+import services.remix.renderer as remix_renderer
+import services.remix.splitter as remix_splitter
+import services.remix.video_encoder as video_encoder
 from app import app
 from services.remix.planner import build_plan, calculate_capacity, score_video_differences
 from services.remix.media_probe import probe_image, probe_media
@@ -159,6 +163,74 @@ class RemixPlannerTests(unittest.TestCase):
             item("audio-b", "same", "same", "audio-2"),
         ])
         self.assertEqual([row["video_difference_score"] for row in same_video], [0.0, 0.0])
+
+
+class WorkspacePathMigrationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.original_db_path = db.DB_PATH
+        self.original_base_dir = db.BASE_DIR
+        db.DB_PATH = os.path.join(self.temp_dir.name, "test.db")
+        db.BASE_DIR = os.path.join(self.temp_dir.name, "windows-aihub")
+        os.makedirs(os.path.join(db.BASE_DIR, "data", "remix_media", "owner"), exist_ok=True)
+        self.current_media_path = os.path.join(db.BASE_DIR, "data", "remix_media", "owner", "clip.mp4")
+        with open(self.current_media_path, "wb") as handle:
+            handle.write(b"video")
+        db.init_db()
+
+    def tearDown(self):
+        db.DB_PATH = self.original_db_path
+        db.BASE_DIR = self.original_base_dir
+        self.temp_dir.cleanup()
+
+    def test_legacy_workspace_paths_are_mapped_only_when_current_file_exists(self):
+        legacy_path = "/Users/old-user/Downloads/ai-hub/data/remix_media/owner/clip.mp4"
+        missing_path = "/Users/old-user/Downloads/ai-hub/data/remix_media/owner/missing.mp4"
+        now = remix_routes._now()
+        with db.db_conn() as connection:
+            connection.execute(
+                "INSERT INTO mix_projects(id,user,name,status,spec_json,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+                ("project", "owner", "测试项目", "draft", "{}", now, now),
+            )
+            connection.execute(
+                "INSERT INTO mix_media(id,project_id,user,kind,original_name,stored_path,created_at) VALUES(?,?,?,?,?,?,?)",
+                ("media-found", "project", "owner", "clip", "clip.mp4", legacy_path, now),
+            )
+            connection.execute(
+                "INSERT INTO mix_media(id,project_id,user,kind,original_name,stored_path,created_at) VALUES(?,?,?,?,?,?,?)",
+                ("media-missing", "project", "owner", "clip", "missing.mp4", missing_path, now),
+            )
+
+        self.assertEqual(db.migrate_workspace_paths(), 1)
+        with db.db_conn() as connection:
+            found = connection.execute("SELECT stored_path FROM mix_media WHERE id='media-found'").fetchone()["stored_path"]
+            missing = connection.execute("SELECT stored_path FROM mix_media WHERE id='media-missing'").fetchone()["stored_path"]
+        self.assertEqual(found, self.current_media_path)
+        self.assertEqual(missing, missing_path)
+
+
+class RemixEncodingTests(unittest.TestCase):
+    def test_auto_encoder_retries_with_libx264_after_nvenc_failure(self):
+        calls = []
+
+        def fake_run(command, **_kwargs):
+            calls.append(command)
+            if len(calls) == 1:
+                return subprocess.CompletedProcess(command, 1, "", "Cannot load libcuda.so")
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with patch.object(video_encoder, "REMIX_VIDEO_ENCODER", "auto"), patch.object(video_encoder.subprocess, "run", side_effect=fake_run):
+            selected = video_encoder.run_video_encode(lambda encoder: ["ffmpeg", "-c:v", encoder], label="测试")
+
+        self.assertEqual(selected, "libx264")
+        self.assertEqual(calls[0][-1], "h264_nvenc")
+        self.assertEqual(calls[1][-1], "libx264")
+
+    def test_remix_worker_limits_follow_requested_defaults(self):
+        with patch.object(remix_renderer, "REMIX_RENDER_WORKERS", 3), patch.object(remix_renderer, "REMIX_PREVIEW_WORKERS", 2), patch.object(remix_splitter, "REMIX_SPLIT_WORKERS", 2):
+            self.assertEqual(remix_renderer._render_worker_count("final", 100), 3)
+            self.assertEqual(remix_renderer._render_worker_count("preview", 100), 2)
+            self.assertEqual(remix_splitter._split_worker_count(100), 2)
 
 
 class RemixApiTests(unittest.TestCase):
@@ -801,6 +873,127 @@ class RemixApiTests(unittest.TestCase):
             self.assertIsNone(connection.execute(
                 "SELECT out_path FROM tasks WHERE id=?", (batch["id"],),
             ).fetchone()["out_path"])
+
+
+class RemixOnlyAccessTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.original_db_path = db.DB_PATH
+        db.DB_PATH = os.path.join(self.temp_dir.name, "test.db")
+        db.init_db()
+        app.config.update(TESTING=True)
+        self.client = app.test_client()
+        with self.client.session_transaction() as session:
+            session["user"] = "trial-user"
+            session["role"] = "remix_only"
+
+        now = remix_routes._now()
+        with db.db_conn() as connection:
+            connection.execute(
+                "INSERT INTO tasks(id,user,type,title,status,created_at,updated_at,input_path,out_path,job_dir) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                ("legacy-task", "trial-user", "extract", "文案提取", "done", now, now, "/private/input.xlsx", "/private/output.xlsx", "/private/job"),
+            )
+            connection.execute(
+                "INSERT INTO tasks(id,user,type,title,status,created_at,updated_at,input_path,out_path,job_dir) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                ("remix-task", "trial-user", "remix_final", "混剪成片", "done", now, now, "/private/input.mp4", "/private/output.zip", "/private/job"),
+            )
+
+    def tearDown(self):
+        db.DB_PATH = self.original_db_path
+        self.temp_dir.cleanup()
+
+    def test_remix_only_user_can_use_remix_but_cannot_access_copy_or_admin_workbench(self):
+        self.assertEqual(self.client.get("/").status_code, 302)
+        self.assertEqual(self.client.get("/").headers["Location"], "/remix")
+        self.assertEqual(self.client.get("/remix").status_code, 200)
+        self.assertEqual(self.client.get("/api/remix/projects").status_code, 200)
+
+        self.assertEqual(self.client.get("/app_config").status_code, 403)
+        self.assertEqual(self.client.get("/users").status_code, 403)
+        self.assertEqual(self.client.post("/start", json={}).status_code, 403)
+        self.assertEqual(self.client.get("/download/legacy-task").status_code, 403)
+        self.assertEqual(self.client.get("/web/index.html").status_code, 403)
+
+    def test_remix_only_user_can_logout(self):
+        response = self.client.post("/logout")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "/login")
+        with self.client.session_transaction() as session:
+            self.assertNotIn("user", session)
+
+    def test_remix_only_users_configures_login_role_and_redirect(self):
+        username = "remix-role-qa"
+        with patch.dict(os.environ, {
+            "PLATFORM_USERS": f"{username}:test-password",
+            "REMIX_ONLY_USERS": username,
+        }, clear=False):
+            client = app.test_client()
+            response = client.post("/login", data={"username": username, "password": "test-password"})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"], "/remix")
+        with client.session_transaction() as session:
+            self.assertEqual(session["role"], "remix_only")
+
+    def test_remix_only_tasks_are_filtered_and_do_not_return_server_paths(self):
+        response = self.client.get("/tasks")
+        self.assertEqual(response.status_code, 200)
+        tasks = response.get_json()["tasks"]
+        self.assertEqual([task["id"] for task in tasks], ["remix-task"])
+        self.assertNotIn("input_path", tasks[0])
+        self.assertNotIn("out_path", tasks[0])
+        self.assertNotIn("job_dir", tasks[0])
+
+
+class PublicTrialSecurityTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.original_db_path = db.DB_PATH
+        self.original_login_max_failures = auth.LOGIN_MAX_FAILURES
+        self.original_login_window_seconds = auth.LOGIN_WINDOW_SECONDS
+        self.original_login_lock_seconds = auth.LOGIN_LOCK_SECONDS
+        db.DB_PATH = os.path.join(self.temp_dir.name, "test.db")
+        db.init_db()
+        app.config.update(TESTING=True)
+        auth._login_failures.clear()
+        self.client = app.test_client()
+
+    def tearDown(self):
+        auth._login_failures.clear()
+        auth.LOGIN_MAX_FAILURES = self.original_login_max_failures
+        auth.LOGIN_WINDOW_SECONDS = self.original_login_window_seconds
+        auth.LOGIN_LOCK_SECONDS = self.original_login_lock_seconds
+        db.DB_PATH = self.original_db_path
+        self.temp_dir.cleanup()
+
+    def test_hashed_platform_password_can_login(self):
+        username, password = "hashed-user", "safe-password"
+        with patch.dict(os.environ, {"PLATFORM_USERS": f"{username}:{auth.password_hash(password)}"}, clear=False):
+            response = self.client.post("/login", data={"username": username, "password": password})
+        self.assertEqual(response.status_code, 302)
+        with db.db_conn() as connection:
+            event = connection.execute(
+                "SELECT event_type,username FROM security_events ORDER BY created_at DESC LIMIT 1"
+            ).fetchone()
+        self.assertEqual(dict(event), {"event_type": "login_success", "username": username})
+
+    def test_login_is_rate_limited_after_repeated_failures(self):
+        auth.LOGIN_MAX_FAILURES = 2
+        auth.LOGIN_WINDOW_SECONDS = 60
+        auth.LOGIN_LOCK_SECONDS = 60
+        with patch.dict(os.environ, {"PLATFORM_USERS": "limited-user:correct-password"}, clear=False):
+            self.assertEqual(self.client.post("/login", data={"username": "limited-user", "password": "wrong"}).status_code, 200)
+            self.assertEqual(self.client.post("/login", data={"username": "limited-user", "password": "wrong"}).status_code, 429)
+            self.assertEqual(self.client.post("/login", data={"username": "limited-user", "password": "correct-password"}).status_code, 429)
+
+    def test_cross_origin_write_request_is_rejected(self):
+        with self.client.session_transaction() as session:
+            session["user"] = "owner"
+        response = self.client.post(
+            "/api/remix/projects",
+            json={"name": "不应创建"},
+            headers={"Origin": "https://attacker.example"},
+        )
+        self.assertEqual(response.status_code, 403)
 
 
 class RemixRendererTests(unittest.TestCase):

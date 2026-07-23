@@ -2,7 +2,7 @@
 
 AI HUB 是一套面向短视频带货团队的本地 Web 工具，覆盖视频文案提取、高频话术分析、文案结构化、参考脚本生成，以及独立的批量混剪工作台。主文案流程止于脚本生成；混剪在独立项目中管理结构、视频素材、BGM、低清预览和高清成片。多人可以通过浏览器登录使用，任务记录和结果文件保存在部署机器上。
 
-> 当前项目适合受信任的本机或局域网环境，不应直接暴露到公网。账号密码以明文形式保存在环境变量或 `platform_users.json` 中，Flask 也没有配置生产级 WSGI 服务。
+> 当前版本已具备公网试用的基础账号隔离、哈希密码支持、登录限流、上传上限和 HTTPS Cookie 配置，但仍未替换 Flask 开发服务器，也未实现多人渲染队列。因此不要直接暴露 `5678` 端口；应仅经安全隧道访问，并按 [公网部署规划](公网部署规划.md) 完成服务化后再长期使用。
 
 ## 功能概览
 
@@ -32,14 +32,6 @@ AI HUB 是一套面向短视频带货团队的本地 Web 工具，覆盖视频�
 - 云管家 Token：云管家详情页模式必需
 - 足够的本地磁盘空间：混剪原素材、低清预览和高清成片都保存在部署机器上
 
-### 历史自动剪辑兼容
-
-仓库仍保留基于 Edge TTS 和 CapCut Mate 的旧自动剪辑接口以兼容历史任务，但它已不属于当前主流程，也不会从混剪工作台调用。只有继续使用旧接口时，才需要额外安装：
-
-```bash
-python -m pip install edge-tts
-```
-
 ## 快速开始
 
 ### macOS
@@ -67,7 +59,7 @@ cp .env.example .env
 APP_HOST=127.0.0.1
 APP_PORT=5678
 APP_SECRET=请替换为足够长的随机字符串
-PLATFORM_USERS=admin:请替换为强密码
+PLATFORM_USERS=admin:本机强密码
 
 # 按需填写
 DEEPSEEK_API_KEY=sk-你的-deepseek-key
@@ -122,7 +114,7 @@ copy .env.example .env
 APP_HOST=127.0.0.1
 APP_PORT=5678
 APP_SECRET=请替换为足够长的随机字符串
-PLATFORM_USERS=admin:请替换为强密码
+PLATFORM_USERS=admin:本机强密码
 ```
 
 `启动.ps1` 当前调用命令名为 `python`，不自动选择 `.venv`。推荐这样启动：
@@ -146,12 +138,14 @@ python -c "import sys; sys.path.insert(0, 'AsrTools'); from bk_asr import JianYi
 
 ## 首次登录与用户管理
 
-如果没有配置任何账号，代码内置的兼容默认值是 `admin / admin123`。该默认密码仅用于本机首次启动，局域网部署前必须通过 `PLATFORM_USERS` 或用户文件替换。
+未配置 `PLATFORM_USERS` 或用户文件时，系统没有默认账号，登录会失败。请先在 `.env` 设置至少一个管理员账号。
 
 `.env` 示例：
 
 ```dotenv
 PLATFORM_USERS=admin:一个足够强的密码,zhangsan:另一个密码
+# 公网混剪试用账号，仅可进入混剪项目、素材库与画面拆分
+REMIX_ONLY_USERS=trial_a,trial_b
 ```
 
 管理员登录后可以进入“用户管理”，上传 `.xlsx`、`.xls` 或 `.csv` 用户表。表头至少包含：
@@ -163,7 +157,25 @@ PLATFORM_USERS=admin:一个足够强的密码,zhangsan:另一个密码
 
 也兼容 `用户名` / `用户` / `username` 和 `password` / `pwd` 等表头。上传操作会合并账号，不会删除旧账号；结果保存在 `PLATFORM_USERS_FILE` 指定的 JSON 文件中。该文件中的同名账号会覆盖 `PLATFORM_USERS` 中的账号。
 
-> 当前密码没有哈希处理。请限制文件权限，不要提交 `platform_users.json`，也不要复用个人重要密码。
+新导入的用户表会以密码哈希写入 `platform_users.json`。已有的明文用户文件会在该用户首次成功登录后自动升级为哈希；`.env` 中的明文账号仅用于本机/局域网兼容，不会自动回写。
+
+公网试用时，先为每个密码生成哈希：
+
+```bash
+.venv/bin/python -c "from werkzeug.security import generate_password_hash; print(generate_password_hash(input('Password: ')))"
+```
+
+将输出填入 `.env`，并用单引号包住整行，防止哈希中的 `$` 被 shell 展开：
+
+```dotenv
+PLATFORM_USERS='admin:scrypt:...$...,trial_a:scrypt:...$...'
+REMIX_ONLY_USERS=trial_a
+PUBLIC_TRIAL_MODE=1
+SESSION_COOKIE_SECURE=1
+TRUST_PROXY_HEADERS=1
+```
+
+`REMIX_ONLY_USERS` 中的账号登录后会直接进入独立混剪工作台；后端只允许其访问自己的混剪项目、素材库、画面拆分、混剪任务和产物。文案工作台、产品信息、Cookie 与用户管理接口会返回 `403`。`PUBLIC_TRIAL_MODE=1` 会在启动时拒绝固定/缺失的 `APP_SECRET`、未启用 HTTPS Cookie 或仍含明文密码的账号配置。
 
 ## 第一步：文案提取
 
@@ -346,7 +358,9 @@ Sheet 名会作为“产品”名称。多 Sheet 文件可以在页面中选择�
 
 视频差异度只比较各结构使用的素材 ID 和镜头顺序，不参考 BGM、音量等音频信息，也不是逐帧画面相似度的 AI 分析。它表示当前预览批次中某个组合相对其他组合的平均结构差异，用于把更不相似的画面组合优先展示。
 
-混剪渲染当前使用 FFmpeg 的 `libx264` 编码，因此主要消耗 CPU；素材分辨率、总时长、镜头数量、输出分辨率、FPS、并行任务和磁盘读写速度都会影响生成时间。
+混剪视频重编码默认使用 `REMIX_VIDEO_ENCODER=auto`：优先调用 FFmpeg 的 `h264_nvenc`，若 NVIDIA 编码器初始化或编码失败，会自动以 `libx264` 重试同一条任务。音频混合、缩略图生成和 ZIP 打包仍主要消耗 CPU。
+
+默认并发上限为：高清成片 `3`、低清预览 `2`、画面拆分 `2`。这是进程级 FFmpeg 上限：多个项目同时提交时也会共用这些额度，避免显存被无上限任务耗尽。素材分辨率、总时长、镜头数量、输出分辨率、FPS 和磁盘读写速度仍会影响生成时间。
 
 ### 5. 我的任务与产物中心
 
@@ -369,8 +383,18 @@ ZIP 使用封装方式集中交付多个 MP4。视频文件本身已经压缩，
 |---|---|---|
 | `APP_HOST` | Flask 监听地址 | 直接运行和 Windows 为 `127.0.0.1`；macOS 启动脚本为 `0.0.0.0` |
 | `APP_PORT` | 服务端口 | `5678` |
-| `APP_SECRET` | Flask Session 签名密钥 | `change-me-intranet-video-tool`，部署时必须修改 |
-| `PLATFORM_USERS` | 逗号分隔的 `账号:密码` | `admin:admin123` |
+| `APP_SECRET` | Flask Session 签名密钥 | 未配置时每次启动临时随机生成；公网必须显式配置 |
+| `PLATFORM_USERS` | 逗号分隔的 `账号:密码` 或 `账号:密码哈希` | 无 |
+| `REMIX_ONLY_USERS` | 逗号分隔的仅混剪账号 | 无 |
+| `PUBLIC_TRIAL_MODE` | 公网试用安全启动检查 | `0` |
+| `TRUST_PROXY_HEADERS` | 信任安全隧道的转发 IP/HTTPS 头 | `0` |
+| `SESSION_COOKIE_SECURE` | 仅通过 HTTPS 发送 Session Cookie | `0` |
+| `MAX_UPLOAD_BYTES` | 单次上传请求最大字节数 | `1073741824`（1GB） |
+| `MAX_SOURCE_FILES_PER_REQUEST` | 一次导入源成片数量上限 | `20` |
+| `MAX_MEDIA_FILES_PER_REQUEST` | 一次上传普通素材数量上限 | `50` |
+| `LOGIN_MAX_FAILURES` | 登录窗口内允许的失败次数 | `5` |
+| `LOGIN_WINDOW_SECONDS` | 登录失败统计窗口 | `900` 秒 |
+| `LOGIN_LOCK_SECONDS` | 达到失败上限后的锁定时长 | `900` 秒 |
 | `PLATFORM_USERS_FILE` | 用户 JSON 文件路径 | `platform_users.json` |
 | `ENABLE_DEEPSEEK` | 是否启用 DeepSeek | `1` |
 | `DEEPSEEK_API_KEY` | DeepSeek 通用 Key | 无 |
@@ -390,9 +414,10 @@ ZIP 使用封装方式集中交付多个 MP4。视频文件本身已经压缩，
 | `REMIX_MEDIA_DIR` | 混剪项目原始视频和 BGM 目录 | `data/remix_media/` |
 | `REMIX_OUTPUT_DIR` | 混剪低清预览和高清成片目录 | `data/remix_outputs/` |
 | `REMIX_SPLIT_DIR` | 素材工作台的源成片、代理视频、缩略图与拆分片段目录 | `data/remix_splits/` |
-| `CAPCUT_MATE_URL` | 历史自动剪辑的 CapCut Mate 地址 | `http://localhost:30000` |
-| `EDIT_ASSETS_DIR` | 历史自动剪辑素材和 TTS 目录 | `uploads/edit_assets/` |
-| `TTS_DEFAULT_VOICE` | 历史自动剪辑默认 Edge TTS 声音 | `zh-CN-XiaoxiaoNeural` |
+| `REMIX_VIDEO_ENCODER` | `auto` 优先 `h264_nvenc`，失败回退 `libx264`；也可显式设为 `h264_nvenc` 或 `libx264` | `auto` |
+| `REMIX_RENDER_WORKERS` | 高清成片 FFmpeg 并发上限 | `3` |
+| `REMIX_PREVIEW_WORKERS` | 低清预览 FFmpeg 并发上限 | `2` |
+| `REMIX_SPLIT_WORKERS` | 画面拆分预处理与片段导出 FFmpeg 并发上限 | `2` |
 
 ## 任务、数据与重启行为
 
@@ -428,7 +453,6 @@ routes/
   structure_routes.py        结构化、模板和训练集导出
   script_routes.py           素材解析、产品信息卡和脚本生成
   remix_routes.py            混剪项目、素材工作台、组合计划、打标、渲染任务和产物接口
-  edit_routes.py             历史自动剪辑兼容接口
   upload_routes.py           Excel/案例库上传与统计
   cookie_routes.py           抖音 Cookie 文件和扩展接收
 
@@ -446,8 +470,6 @@ services/
   remix/renderer.py          FFmpeg 预览/高清渲染与高清批次 ZIP 打包
   remix/media_probe.py       视频和音频元数据探测
   remix/splitter.py          成片代理预处理、时间轴缩略图和人工切点精确导出
-  tts_edge.py                历史 Edge TTS 封装
-  auto_edit.py               历史剪映草稿编排
 
 web/                         原生 HTML/CSS/JavaScript 前端
   remix-list.html/js         混剪项目列表
@@ -467,14 +489,6 @@ douyin-cookie-extension/     可选的 Chrome Cookie 同步扩展
 `app_old.py` 是重构前的单文件版本，仅保留作参考，不是当前启动入口。
 
 ## 常见问题
-
-### 使用历史自动剪辑时报 `No module named 'edge_tts'`
-
-```bash
-python -m pip install edge-tts
-```
-
-请确认安装依赖所用的 Python 与启动服务所用的 Python 是同一个解释器。
 
 ### 启动或识别时报 `No module named 'bk_asr'`
 
@@ -547,13 +561,6 @@ ffprobe -version
 
 产物中心删除操作只删除 ZIP，单条 MP4 继续保留；删除整个混剪项目时，项目素材、MP4 和 ZIP 会统一清理。
 
-### 使用历史自动剪辑时无法连接 CapCut Mate
-
-- 确认 CapCut Mate 服务已启动；
-- 检查 `CAPCUT_MATE_URL` 或页面填写的地址；
-- 确认端口没有被防火墙拦截；
-- 当前实现使用 `file://` 素材路径，CapCut Mate 应与 AI HUB 部署在同一台机器上。
-
 ### 局域网其他设备无法访问
 
 - 设置 `APP_HOST=0.0.0.0`；
@@ -577,13 +584,12 @@ python3 -m unittest tests.test_remix -v
 
 ## 已知限制
 
-- 面向本机和可信局域网，不包含 HTTPS、密码哈希、CSRF 防护或生产级部署配置。
+- 已支持密码哈希、登录限流、同源写请求校验和 HTTPS Cookie 配置；但尚未替换 Flask 开发服务器，也没有显式 CSRF Token 或长期公网运行守护能力。
 - 输入解析主要针对 `.xlsx`；部分上传控件虽然允许 `.xls`，底层流程并不完整支持旧格式。
 - 内网直链表使用固定列位置，不按表头自动识别。
 - 实时任务状态保存在内存中，服务重启后不能续跑。
-- 混剪当前使用 CPU 版 `libx264` 编码，尚未接入 NVIDIA、Apple VideoToolbox 等硬件编码器。
+- `REMIX_VIDEO_ENCODER=auto` 已支持 NVIDIA `h264_nvenc` 并在失败时自动回退 `libx264`；Apple VideoToolbox 等其他硬件编码器尚未接入。
 - 视频差异度是基于结构、素材 ID 和镜头顺序的元数据评分，不是逐帧视觉相似度分析。
-- 历史自动剪辑接口仍依赖外部 CapCut Mate，且仅适合同机部署；当前主流程和混剪工作台不依赖它。
 - 主项目尚未声明许可证；`AsrTools/` 使用其自身许可证。
 
 ## 版本与相关文档
@@ -594,3 +600,4 @@ python3 -m unittest tests.test_remix -v
 - [macOS 部署说明](部署说明-macOS.md)
 - [结构化提示词优化备忘](结构化提示词优化备忘.md)
 - [AI HUB 整体优化与混剪工作台 PRD](AIHUB-整体优化与混剪工作台-PRD.md)
+- [公网部署规划](公网部署规划.md)

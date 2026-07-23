@@ -14,6 +14,9 @@ if (Test-Path $EnvFile) {
         if ($line -and -not $line.StartsWith("#") -and $line.Contains("=")) {
             $k, $v = $line.Split("=", 2)
             $k = $k.Trim(); $v = $v.Trim()
+            if (($v.StartsWith('"') -and $v.EndsWith('"')) -or ($v.StartsWith("'") -and $v.EndsWith("'"))) {
+                $v = $v.Substring(1, $v.Length - 2)
+            }
             if (-not [Environment]::GetEnvironmentVariable($k, "Process")) {
                 Set-Item "Env:$k" $v
             }

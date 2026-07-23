@@ -4,16 +4,18 @@ import uuid
 import queue
 import shutil
 import threading
+import time
 
-from flask import Blueprint, request, session, jsonify, Response, send_file, send_from_directory
+from flask import Blueprint, request, session, jsonify, Response, send_file, send_from_directory, redirect
 
-from config import JOBS_DIR, UPLOAD_DIR, DEEPSEEK_KEY
+from config import BASE_DIR, DB_PATH, JOBS_DIR, UPLOAD_DIR, DEEPSEEK_KEY, REMIX_MEDIA_DIR, REMIX_OUTPUT_DIR, REMIX_SPLIT_DIR
 from db import db_conn, get_task, update_task
-from auth import user_can_access
+from auth import REMIX_TASK_TYPES, is_remix_only, user_can_access
 from task_queue import _jobs, _task_queue
 from services.excel_parser import _clean_path
 
 extract_bp = Blueprint("extract_bp", __name__)
+_storage_cache = {"updated_at": 0, "payload": None}
 
 
 def _now():
@@ -57,8 +59,48 @@ def _copy_input_to_jobdir(job_dir, path):
     return dst
 
 
+def _folder_size(path):
+    total = 0
+    if not os.path.exists(path):
+        return total
+    if os.path.isfile(path):
+        return os.path.getsize(path)
+    for root, _dirs, files in os.walk(path):
+        for filename in files:
+            file_path = os.path.join(root, filename)
+            try:
+                if not os.path.islink(file_path):
+                    total += os.path.getsize(file_path)
+            except OSError:
+                continue
+    return total
+
+
+@extract_bp.route("/api/workspace-storage")
+def workspace_storage():
+    now = time.time()
+    if _storage_cache["payload"] and now - _storage_cache["updated_at"] < 60:
+        return jsonify(_storage_cache["payload"])
+
+    disk = shutil.disk_usage(BASE_DIR)
+    roots = (JOBS_DIR, UPLOAD_DIR, REMIX_MEDIA_DIR, REMIX_OUTPUT_DIR, REMIX_SPLIT_DIR, DB_PATH)
+    workspace_bytes = sum(_folder_size(path) for path in roots)
+    free = disk.free
+    payload = {
+        "total_bytes": disk.total,
+        "used_bytes": disk.used,
+        "free_bytes": free,
+        "workspace_bytes": workspace_bytes,
+        "status": "danger" if free < 5 * 1024 ** 3 else "warning" if free < 20 * 1024 ** 3 else "normal",
+    }
+    _storage_cache.update(updated_at=now, payload=payload)
+    return jsonify(payload)
+
+
 @extract_bp.route("/")
 def index():
+    if is_remix_only():
+        return redirect("/remix")
     return send_from_directory(
         os.path.join(os.path.dirname(os.path.dirname(__file__)), "web"),
         "index.html"
@@ -67,6 +109,11 @@ def index():
 
 @extract_bp.route("/web/<path:filename>")
 def serve_web(filename):
+    if is_remix_only() and filename not in {
+        "app.css", "remix-list.html", "remix-list.js", "remix-project.html",
+        "remix-splitter.html", "remix.js", "remix-splitter.js",
+    }:
+        return jsonify({"error": "该账号仅可使用混剪工作台"}), 403
     return send_from_directory(
         os.path.join(os.path.dirname(os.path.dirname(__file__)), "web"),
         filename
@@ -218,6 +265,17 @@ def download(job_id):
 
 @extract_bp.route("/tasks")
 def tasks():
+    if is_remix_only():
+        placeholders = ",".join("?" for _ in REMIX_TASK_TYPES)
+        sql = f"SELECT * FROM tasks WHERE user=? AND type IN ({placeholders}) ORDER BY created_at DESC LIMIT 100"
+        params = (session["user"], *sorted(REMIX_TASK_TYPES))
+        with db_conn() as conn:
+            rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        for row in rows:
+            row.pop("input_path", None)
+            row.pop("out_path", None)
+            row.pop("job_dir", None)
+        return jsonify({"tasks": rows})
     params = () if session.get("user") == "admin" else (session["user"],)
     sql = "SELECT * FROM tasks ORDER BY created_at DESC LIMIT 100" if session.get("user") == "admin" else "SELECT * FROM tasks WHERE user=? ORDER BY created_at DESC LIMIT 100"
     with db_conn() as conn:
@@ -248,7 +306,6 @@ def app_config():
         "default_outdir": DEFAULT_OUTDIR,
         "deepseek_enabled": bool(DEEPSEEK_KEY),
         "script_gen_enabled": bool(SCRIPT_GEN_KEY),
-        "auto_edit_enabled": True,
         "has_server_cookie": bool(DOUYIN_COOKIE_PATH),
         "has_browser_cookie": browser_cookie,
         "has_ygj_token": bool(YGJ_TOKEN),

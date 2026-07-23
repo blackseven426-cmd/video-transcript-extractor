@@ -29,7 +29,7 @@
     <button id="tab-users" class="side-nav-item" data-view="users" onclick="switchView('users');loadUsers()" style="display:none"><span class="nav-icon">⚙</span>系统管理</button>
   </nav>
   <div class="sidebar-foot">
-    <div class="storage-card"><span>本地工作空间</span><strong>项目数据已持久化</strong><div><i></i></div></div>
+    <div class="storage-card" id="workspace-storage-card"><span>本地工作空间</span><strong id="workspace-storage-value">正在读取磁盘…</strong><small id="workspace-storage-detail">项目数据已持久化</small><div><i id="workspace-storage-meter"></i></div></div>
     <div class="sidebar-user"><div class="user-avatar" id="sidebar-user-avatar">U</div><span><strong id="sidebar-user-label">用户</strong><small>内容运营</small></span></div>
   </div>
 </aside>
@@ -370,69 +370,6 @@
         </div>
       </div>
 
-      <!-- Step 5: 自动剪辑 -->
-      <div class="ws-step legacy-edit" id="ws-edit" hidden>
-        <div class="ws-step-header" onclick="switchView('edit')">
-          <div class="ws-step-num"><span class="ws-num-text">5</span><span class="ws-check-icon">✓</span></div>
-          <span class="ws-step-name">自动剪辑</span>
-          <span class="ws-step-arrow">▾</span>
-        </div>
-        <div class="ws-step-body">
-          <div class="settings">
-            <h2>选择脚本</h2>
-            <div class="form-grid">
-              <div class="form-group full">
-                <label>上传脚本 Excel <span class="hint">（脚本生成导出的 Excel，需含「分段」列）</span></label>
-                <input id="edit-file" type="file" accept=".xlsx" style="display:none" onchange="editUploadScript()">
-                <div class="drop-zone" id="edit-drop" onclick="document.getElementById('edit-file').click()">
-                  <span id="edit-drop-label">点击或拖拽脚本 Excel</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div id="edit-segments-wrap" style="display:none">
-            <div class="settings">
-              <h2>上传素材</h2>
-              <p class="hint" style="margin:0 0 12px">每个环节上传对应的视频素材片段</p>
-              <div id="edit-segments-list"></div>
-            </div>
-
-            <div class="settings">
-              <h2>生成配置</h2>
-              <div class="form-grid">
-                <div class="form-group">
-                  <label>TTS 声音</label>
-                  <select id="edit-voice">
-                    <option value="zh-CN-XiaoxiaoNeural">晓晓（女声，推荐）</option>
-                    <option value="zh-CN-XiaoyiNeural">晓伊（女声）</option>
-                    <option value="zh-CN-YunjianNeural">云健（男声）</option>
-                    <option value="zh-CN-YunxiNeural">云希（男声）</option>
-                  </select>
-                </div>
-                <div class="form-group">
-                  <label>画布尺寸</label>
-                  <select id="edit-canvas">
-                    <option value="1080x1920">竖屏 1080x1920（推荐）</option>
-                    <option value="1920x1080">横屏 1920x1080</option>
-                    <option value="1080x1080">方形 1080x1080</option>
-                  </select>
-                </div>
-                <div class="form-group full">
-                  <label>capcut-mate 服务地址 <span class="hint">（Docker 部署后填入地址）</span></label>
-                  <input id="edit-capcut-url" type="text" placeholder="http://localhost:30000">
-                </div>
-              </div>
-            </div>
-
-            <div class="actions">
-              <button id="btn-edit-start" onclick="startAutoEdit()">生成剪映草稿</button>
-              <button id="btn-edit-stop" onclick="stopAutoEdit()" style="display:none">停止</button>
-            </div>
-          </div>
-        </div>
-      </div>
-
     </div><!-- /ws-left -->
 
     <!-- ─── 右栏：结果与过程 ─── -->
@@ -570,32 +507,6 @@
           <div><strong>脚本生产已完成</strong><span>可下载、复制或基于当前配置再次生成。混剪工作台为独立模块，不会自动续跑。</span></div>
           <button class="pipe-next-btn secondary" onclick="downloadScriptGen()">下载脚本</button>
         </div>
-      </div>
-
-      <!-- Edit 结果 -->
-      <div id="result-edit" class="ws-result legacy-edit" style="display:none" hidden>
-        <div id="edit-script-list-wrap" style="display:none">
-          <div class="settings">
-            <h2>选择一条脚本</h2>
-            <div class="table-wrap">
-              <table>
-                <thead><tr>
-                  <th style="width:44px">序号</th>
-                  <th style="white-space:nowrap">结构序列</th>
-                  <th style="min-width:200px">脚本预览</th>
-                  <th style="width:50px">字数</th>
-                  <th style="width:70px">操作</th>
-                </tr></thead>
-                <tbody id="edit-script-body"></tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-        <div class="progress-wrap">
-          <div class="progress-bar-bg"><div class="progress-bar" id="edit-bar"></div></div>
-          <div class="progress-text" id="edit-text">上传完素材后点「生成剪映草稿」</div>
-        </div>
-        <div class="log-box" id="edit-log"></div>
       </div>
 
       <!-- 自动续跑倒计时 -->

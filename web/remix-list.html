@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>混剪工作台 · AI HUB</title>
+  <link rel="stylesheet" href="/web/app.css">
+</head>
+<body class="remix-editor-page">
+  <header class="remix-editor-topbar">
+    <span class="brand-mark">A</span>
+    <div><strong>AI HUB</strong><small>混剪工作台</small></div>
+    <div class="header-spacer"></div>
+    <a class="editor-back" href="/remix/splitter">素材库</a>
+    <form action="/logout" method="post"><button class="editor-back" type="submit">退出登录</button></form>
+  </header>
+  <main class="remix-editor-main">
+    <div id="remix-root"><div class="empty-state">正在加载混剪项目…</div></div>
+  </main>
+  <script src="/web/remix-list.js"></script>
+  <script>window.addEventListener('DOMContentLoaded', () => RemixWorkbench.open());</script>
+</body>
+</html>

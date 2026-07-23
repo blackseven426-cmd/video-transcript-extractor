@@ -1,4 +1,5 @@
 import os
+import secrets
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -19,13 +20,36 @@ DOUYIN_COOKIE_PATH = os.getenv("DOUYIN_COOKIE_PATH", "").strip()
 YGJ_TOKEN = os.getenv("YGJ_TOKEN", "").strip()
 DB_PATH = os.getenv("APP_DB_PATH", os.path.join(BASE_DIR, "platform.db"))
 JOBS_DIR = os.getenv("JOBS_DIR", os.path.join(BASE_DIR, "data", "jobs"))
-APP_SECRET = os.getenv("APP_SECRET", "change-me-intranet-video-tool")
+_configured_secret = os.getenv("APP_SECRET", "").strip()
+# 未配置时每次启动生成随机密钥，避免继续使用公开的固定默认值；公网模式必须显式配置。
+APP_SECRET = _configured_secret or secrets.token_urlsafe(48)
+APP_SECRET_CONFIGURED = bool(_configured_secret)
+PUBLIC_TRIAL_MODE = os.getenv("PUBLIC_TRIAL_MODE", "0").strip().lower() in ("1", "true", "yes", "on")
+TRUST_PROXY_HEADERS = os.getenv("TRUST_PROXY_HEADERS", "0").strip().lower() in ("1", "true", "yes", "on")
+SESSION_COOKIE_SECURE = os.getenv("SESSION_COOKIE_SECURE", "0").strip().lower() in ("1", "true", "yes", "on")
+MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(1024 * 1024 * 1024)))
+MAX_SOURCE_FILES_PER_REQUEST = int(os.getenv("MAX_SOURCE_FILES_PER_REQUEST", "20"))
+MAX_MEDIA_FILES_PER_REQUEST = int(os.getenv("MAX_MEDIA_FILES_PER_REQUEST", "50"))
+LOGIN_MAX_FAILURES = int(os.getenv("LOGIN_MAX_FAILURES", "5"))
+LOGIN_WINDOW_SECONDS = int(os.getenv("LOGIN_WINDOW_SECONDS", "900"))
+LOGIN_LOCK_SECONDS = int(os.getenv("LOGIN_LOCK_SECONDS", "900"))
+
+
+def _positive_int_env(name, default):
+    try:
+        return max(1, int(os.getenv(name, str(default))))
+    except (TypeError, ValueError):
+        return default
+
+
+# 混剪视频编码与并发：auto 会优先使用 NVIDIA H.264 编码器，失败时回落 CPU 编码。
+REMIX_VIDEO_ENCODER = os.getenv("REMIX_VIDEO_ENCODER", "auto").strip().lower()
+REMIX_RENDER_WORKERS = _positive_int_env("REMIX_RENDER_WORKERS", 3)
+REMIX_PREVIEW_WORKERS = _positive_int_env("REMIX_PREVIEW_WORKERS", 2)
+REMIX_SPLIT_WORKERS = _positive_int_env("REMIX_SPLIT_WORKERS", 2)
 USERS_FILE = os.getenv("PLATFORM_USERS_FILE", os.path.join(BASE_DIR, "platform_users.json"))
 PRODUCT_PROFILES_FILE = os.getenv("PRODUCT_PROFILES_FILE", os.path.join(BASE_DIR, "data", "product_profiles.json"))
 
-CAPCUT_MATE_URL = os.getenv("CAPCUT_MATE_URL", "http://localhost:30000")
-EDIT_ASSETS_DIR = os.getenv("EDIT_ASSETS_DIR", os.path.join(UPLOAD_DIR, "edit_assets"))
-TTS_DEFAULT_VOICE = os.getenv("TTS_DEFAULT_VOICE", "zh-CN-XiaoxiaoNeural")
 REMIX_MEDIA_DIR = os.getenv("REMIX_MEDIA_DIR", os.path.join(BASE_DIR, "data", "remix_media"))
 REMIX_OUTPUT_DIR = os.getenv("REMIX_OUTPUT_DIR", os.path.join(BASE_DIR, "data", "remix_outputs"))
 REMIX_SPLIT_DIR = os.getenv("REMIX_SPLIT_DIR", os.path.join(BASE_DIR, "data", "remix_splits"))

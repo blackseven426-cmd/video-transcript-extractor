@@ -2,7 +2,7 @@ import os
 import time
 import sqlite3
 import uuid
-from config import DB_PATH
+from config import BASE_DIR, DB_PATH
 
 
 def _now():
@@ -15,6 +15,59 @@ def db_conn():
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def _is_absolute_path(value):
+    """同时识别当前系统路径和迁移数据库中遗留的 Windows 路径。"""
+    value = str(value or "")
+    return os.path.isabs(value) or (len(value) > 2 and value[1] == ":" and value[2] in ("/", "\\"))
+
+
+def _portable_workspace_path(value):
+    """将旧机器的 AI HUB 数据目录路径映射到当前工作目录。
+
+    仅处理项目内部的 data/ 和 uploads/ 文件；外部磁盘路径保持不变，避免误改用户自定义路径。
+    """
+    raw = str(value or "")
+    if not raw or not _is_absolute_path(raw):
+        return raw
+    normalized = raw.replace("\\", "/")
+    lower_path = normalized.lower()
+    for marker in ("/data/", "/uploads/"):
+        position = lower_path.find(marker)
+        if position < 0:
+            continue
+        relative = normalized[position + 1:].split("/")
+        target = os.path.join(BASE_DIR, *relative)
+        if os.path.exists(target):
+            return target
+    return raw
+
+
+def migrate_workspace_paths():
+    """修正从其他电脑迁移过来的项目内部绝对路径，返回实际更新条数。"""
+    fields = (
+        ("tasks", "id", "input_path"),
+        ("tasks", "id", "out_path"),
+        ("tasks", "id", "job_dir"),
+        ("mix_media", "id", "stored_path"),
+        ("split_projects", "id", "source_path"),
+        ("split_projects", "id", "proxy_path"),
+        ("split_clips", "id", "stored_path"),
+        ("mix_outputs", "id", "file_path"),
+    )
+    updated = 0
+    with db_conn() as conn:
+        for table, key, field in fields:
+            rows = conn.execute(
+                f"SELECT {key}, {field} FROM {table} WHERE {field} IS NOT NULL AND {field} != ''"
+            ).fetchall()
+            for row in rows:
+                replacement = _portable_workspace_path(row[field])
+                if replacement != row[field]:
+                    conn.execute(f"UPDATE {table} SET {field}=? WHERE {key}=?", (replacement, row[key]))
+                    updated += 1
+    return updated
 
 
 def init_db():
@@ -38,6 +91,17 @@ def init_db():
             )
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_user_time ON tasks(user, created_at DESC)")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS security_events (
+                id TEXT PRIMARY KEY,
+                event_type TEXT NOT NULL,
+                username TEXT,
+                remote_addr TEXT,
+                details TEXT,
+                created_at TEXT NOT NULL
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_security_events_user_time ON security_events(username, created_at DESC)")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS mix_projects (
                 id TEXT PRIMARY KEY,
@@ -310,6 +374,9 @@ def init_db():
             "WHERE status IN ('queued','running','packing','stopping')",
             (_now(),),
         )
+    migrated = migrate_workspace_paths()
+    if migrated:
+        print(f"已修复 {migrated} 条迁移后的工作空间文件路径")
 
 
 def update_task(job_id, **fields):
@@ -326,3 +393,11 @@ def get_task(job_id):
     with db_conn() as conn:
         row = conn.execute("SELECT * FROM tasks WHERE id=?", (job_id,)).fetchone()
         return dict(row) if row else None
+
+
+def add_security_event(event_type, username="", remote_addr="", details=""):
+    with db_conn() as conn:
+        conn.execute(
+            "INSERT INTO security_events(id,event_type,username,remote_addr,details,created_at) VALUES(?,?,?,?,?,?)",
+            (uuid.uuid4().hex, event_type, username or None, remote_addr or None, details or None, _now()),
+        )

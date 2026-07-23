@@ -8,9 +8,17 @@ import subprocess
 import tempfile
 import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
 
+from config import REMIX_PREVIEW_WORKERS, REMIX_RENDER_WORKERS
 from db import db_conn
 from services.remix.media_probe import probe_media
+from services.remix.video_encoder import run_video_encode, video_codec_args
+
+
+_PREVIEW_RENDER_LIMITER = threading.BoundedSemaphore(REMIX_PREVIEW_WORKERS)
+_FINAL_RENDER_LIMITER = threading.BoundedSemaphore(REMIX_RENDER_WORKERS)
 
 
 def _now():
@@ -101,17 +109,20 @@ def _fade_filter(duration, volume):
 
 
 def _make_video_segment(source, target, duration, width, height, fps, kind):
-    preset = "ultrafast" if kind == "preview" else "medium"
+    preset = "p1" if kind == "preview" else "p4"
     crf = "31" if kind == "preview" else "20"
-    _run([
-        "ffmpeg", "-y", "-stream_loop", "-1", "-i", source, "-t", f"{duration:.3f}",
-        "-vf", (
-            f"scale={width}:{height}:force_original_aspect_ratio=increase,"
-            f"crop={width}:{height},fps={fps},format=yuv420p"
-        ),
-        "-an", "-c:v", "libx264", "-preset", preset, "-crf", crf,
-        "-movflags", "+faststart", target,
-    ])
+    def command(encoder):
+        cpu_preset = "ultrafast" if kind == "preview" else "medium"
+        return [
+            "ffmpeg", "-y", "-stream_loop", "-1", "-i", source, "-t", f"{duration:.3f}",
+            "-vf", (
+                f"scale={width}:{height}:force_original_aspect_ratio=increase,"
+                f"crop={width}:{height},fps={fps},format=yuv420p"
+            ),
+            "-an", *video_codec_args(encoder, preset if encoder == "h264_nvenc" else cpu_preset, crf),
+            "-pix_fmt", "yuv420p", "-movflags", "+faststart", target,
+        ]
+    return run_video_encode(command, label=f"{kind} 分段")
 
 
 def _make_bgm_audio(source, target, offset, duration, volume):
@@ -224,18 +235,21 @@ def _apply_watermark(source, watermark_path, target, width, height, kind, config
     watermark_width = max(16, int(width * scale) // 2 * 2)
     margin = max(8, int(min(width, height) * 0.025))
     x, y = _watermark_position(config.get("position"), margin)
-    preset = "ultrafast" if kind == "preview" else "medium"
+    preset = "p1" if kind == "preview" else "p4"
     crf = "31" if kind == "preview" else "20"
     graph = (
         f"[1:v]format=rgba,colorchannelmixer=aa={opacity:.4f},scale={watermark_width}:-2[watermark];"
         f"[0:v][watermark]overlay={x}:{y}:format=auto[video]"
     )
-    _run([
-        "ffmpeg", "-y", "-i", source, "-loop", "1", "-i", watermark_path,
-        "-filter_complex", graph, "-map", "[video]", "-map", "0:a:0?",
-        "-c:v", "libx264", "-preset", preset, "-crf", crf, "-pix_fmt", "yuv420p",
-        "-c:a", "copy", "-shortest", "-movflags", "+faststart", target,
-    ])
+    def command(encoder):
+        cpu_preset = "ultrafast" if kind == "preview" else "medium"
+        return [
+            "ffmpeg", "-y", "-i", source, "-loop", "1", "-i", watermark_path,
+            "-filter_complex", graph, "-map", "[video]", "-map", "0:a:0?",
+            *video_codec_args(encoder, preset if encoder == "h264_nvenc" else cpu_preset, crf), "-pix_fmt", "yuv420p",
+            "-c:a", "copy", "-shortest", "-movflags", "+faststart", target,
+        ]
+    return run_video_encode(command, label=f"{kind} 水印")
 
 
 def render_item(item, spec, media, output_path, kind="preview"):
@@ -348,6 +362,11 @@ def render_item(item, spec, media, output_path, kind="preview"):
     return round(total_duration, 3)
 
 
+def _render_worker_count(kind, job_count):
+    limit = REMIX_PREVIEW_WORKERS if kind == "preview" else REMIX_RENDER_WORKERS
+    return max(1, min(job_count, limit))
+
+
 def run_render_batch(batch_id, spec, output_jobs, media, output_dir, kind):
     with db_conn() as connection:
         connection.execute(
@@ -359,9 +378,9 @@ def run_render_batch(batch_id, spec, output_jobs, media, output_dir, kind):
                 "UPDATE tasks SET status='running',updated_at=? WHERE id=? AND type='remix_final'",
                 (_now(), batch_id),
             )
-    success = 0
-    failed = 0
-    for index, job in enumerate(output_jobs, 1):
+    limiter = _PREVIEW_RENDER_LIMITER if kind == "preview" else _FINAL_RENDER_LIMITER
+
+    def render_one(index, job):
         output_id = job["output_id"]
         item = job["item"]
         extension_name = f"{kind}_{item.get('index', index):03d}_{output_id[:8]}.mp4"
@@ -372,13 +391,14 @@ def run_render_batch(batch_id, spec, output_jobs, media, output_dir, kind):
                     "UPDATE mix_outputs SET status='running',updated_at=? WHERE id=?",
                     (_now(), output_id),
                 )
-            duration = render_item(item, spec, media, output_path, kind=kind)
+            with limiter:
+                duration = render_item(item, spec, media, output_path, kind=kind)
             with db_conn() as connection:
                 connection.execute(
                     "UPDATE mix_outputs SET status='done',file_path=?,duration=?,updated_at=? WHERE id=?",
                     (output_path, duration, _now(), output_id),
                 )
-            success += 1
+            return True
         except Exception as exc:
             if os.path.exists(output_path):
                 os.remove(output_path)
@@ -387,17 +407,31 @@ def run_render_batch(batch_id, spec, output_jobs, media, output_dir, kind):
                     "UPDATE mix_outputs SET status='error',error=?,updated_at=? WHERE id=?",
                     (str(exc)[:500], _now(), output_id),
                 )
-            failed += 1
-        with db_conn() as connection:
-            connection.execute(
-                "UPDATE mix_render_batches SET done=?,updated_at=? WHERE id=?",
-                (index, _now(), batch_id),
-            )
-            if kind == "final":
+            return False
+
+    success = 0
+    failed = 0
+    worker_count = _render_worker_count(kind, len(output_jobs))
+    with ThreadPoolExecutor(max_workers=max(1, worker_count), thread_name_prefix=f"remix-{kind}") as executor:
+        futures = [executor.submit(render_one, index, job) for index, job in enumerate(output_jobs, 1)]
+        for done, future in enumerate(as_completed(futures), 1):
+            try:
+                if future.result():
+                    success += 1
+                else:
+                    failed += 1
+            except Exception:
+                failed += 1
+            with db_conn() as connection:
                 connection.execute(
-                    "UPDATE tasks SET done=?,updated_at=? WHERE id=? AND type='remix_final'",
-                    (index, _now(), batch_id),
+                    "UPDATE mix_render_batches SET done=?,updated_at=? WHERE id=?",
+                    (done, _now(), batch_id),
                 )
+                if kind == "final":
+                    connection.execute(
+                        "UPDATE tasks SET done=?,updated_at=? WHERE id=? AND type='remix_final'",
+                        (done, _now(), batch_id),
+                    )
     status = "done" if failed == 0 else ("partial" if success else "error")
     error = f"{failed} 条生成失败" if failed else None
     archive_path = None

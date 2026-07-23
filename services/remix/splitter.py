@@ -7,16 +7,24 @@ import os
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
+from config import REMIX_SPLIT_WORKERS
 from db import db_conn
+from services.remix.video_encoder import run_video_encode, video_codec_args
 
 
 _PREPARE_BATCH_LOCK = threading.Lock()
 _FRAME_CACHE_LOCK = threading.Lock()
+_SPLIT_LIMITER = threading.BoundedSemaphore(REMIX_SPLIT_WORKERS)
 
 
 def _now():
     return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _split_worker_count(job_count):
+    return max(1, min(job_count, REMIX_SPLIT_WORKERS))
 
 
 def _run(command, timeout=1800):
@@ -45,11 +53,15 @@ def prepare_split_project(split_project_id, task_id, proxy_path, thumbnails_dir)
         if not project:
             raise RuntimeError("拆分项目不存在")
         os.makedirs(os.path.dirname(proxy_path), exist_ok=True)
-        _run([
-            "ffmpeg", "-y", "-i", project["source_path"],
-            "-vf", "scale=trunc(min(960\\,iw)/2)*2:-2", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
-            "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", proxy_path,
-        ])
+        def proxy_command(encoder):
+            return [
+                "ffmpeg", "-y", "-i", project["source_path"],
+                "-vf", "scale=trunc(min(960\\,iw)/2)*2:-2",
+                *video_codec_args(encoder, "p1" if encoder == "h264_nvenc" else "ultrafast", "28"),
+                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", proxy_path,
+            ]
+        with _SPLIT_LIMITER:
+            run_video_encode(proxy_command, timeout=1800, label="画面拆分预处理")
         os.makedirs(thumbnails_dir, exist_ok=True)
         duration = max(0.01, float(project["duration"] or 0))
         fps = max(1.0, float(project["fps"] or 30))
@@ -87,15 +99,16 @@ def prepare_split_project(split_project_id, task_id, proxy_path, thumbnails_dir)
 
 
 def prepare_split_batch(jobs):
-    """全局串行预处理，避免多个批次或重试同时占满 CPU。"""
+    """按配置并发预处理源成片，同时保持进程级拆分上限。"""
     with _PREPARE_BATCH_LOCK:
-        for job in jobs:
-            prepare_split_project(
-                job["split_project_id"],
-                job["task_id"],
-                job["proxy_path"],
-                job["thumbnails_dir"],
-            )
+        worker_count = _split_worker_count(len(jobs))
+        with ThreadPoolExecutor(max_workers=max(1, worker_count), thread_name_prefix="remix-split") as executor:
+            futures = [executor.submit(
+                prepare_split_project,
+                job["split_project_id"], job["task_id"], job["proxy_path"], job["thumbnails_dir"],
+            ) for job in jobs]
+            for future in as_completed(futures):
+                future.result()
 
 
 def generate_frame_strip(source_path, duration, fps, center_frame, output_dir, radius=6):
@@ -138,25 +151,26 @@ def ensure_clip_poster(media_path, poster_path):
 def export_split_clips(split_project_id, task_id, source_path, clip_jobs):
     """按用户确认的帧边界重新编码导出，保证切点精确。"""
     _mark_task(task_id, status="running", done=0)
-    completed = 0
-    failed = 0
-    for index, clip in enumerate(clip_jobs, 1):
+    def export_one(clip):
         try:
             os.makedirs(os.path.dirname(clip["stored_path"]), exist_ok=True)
             duration = max(0.01, float(clip["end_seconds"]) - float(clip["start_seconds"]))
-            _run([
-                "ffmpeg", "-y", "-i", source_path,
-                "-ss", f"{float(clip['start_seconds']):.6f}", "-t", f"{duration:.6f}",
-                "-map", "0:v:0", "-map", "0:a?", "-vf", "format=yuv420p",
-                "-c:v", "libx264", "-preset", "medium", "-crf", "20",
-                "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", clip["stored_path"],
-            ])
+            def export_command(encoder):
+                return [
+                    "ffmpeg", "-y", "-i", source_path,
+                    "-ss", f"{float(clip['start_seconds']):.6f}", "-t", f"{duration:.6f}",
+                    "-map", "0:v:0", "-map", "0:a?", "-vf", "format=yuv420p",
+                    *video_codec_args(encoder, "p4" if encoder == "h264_nvenc" else "medium", "20"),
+                    "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", clip["stored_path"],
+                ]
+            with _SPLIT_LIMITER:
+                run_video_encode(export_command, timeout=1800, label="画面拆分导出")
             with db_conn() as conn:
                 conn.execute(
                     "UPDATE split_clips SET status='done',stored_path=?,error=NULL,updated_at=? WHERE id=?",
                     (clip["stored_path"], _now(), clip["id"]),
                 )
-            completed += 1
+            return True
         except Exception as exc:
             if os.path.isfile(clip["stored_path"]):
                 os.remove(clip["stored_path"])
@@ -165,8 +179,22 @@ def export_split_clips(split_project_id, task_id, source_path, clip_jobs):
                     "UPDATE split_clips SET status='error',error=?,updated_at=? WHERE id=?",
                     (str(exc)[:500], _now(), clip["id"]),
                 )
-            failed += 1
-        _mark_task(task_id, done=index)
+            return False
+
+    completed = 0
+    failed = 0
+    worker_count = _split_worker_count(len(clip_jobs))
+    with ThreadPoolExecutor(max_workers=max(1, worker_count), thread_name_prefix="remix-split-export") as executor:
+        futures = [executor.submit(export_one, clip) for clip in clip_jobs]
+        for done, future in enumerate(as_completed(futures), 1):
+            try:
+                if future.result():
+                    completed += 1
+                else:
+                    failed += 1
+            except Exception:
+                failed += 1
+            _mark_task(task_id, done=done)
     status = "done" if not failed else ("partial" if completed else "error")
     error = f"{failed} 个片段导出失败" if failed else None
     _mark_task(task_id, status=status, total=len(clip_jobs), done=len(clip_jobs), error=error)
