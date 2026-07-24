@@ -1269,6 +1269,9 @@ input:focus,select:focus,textarea:focus { box-shadow:0 0 0 3px rgba(255,122,47,.
 .render-progress > i > b { display:block; height:100%; background:var(--primary); border-radius:4px; transition:width .2s; }
 .editor-action-bar { left:14px; right:14px; bottom:12px; }
 .modal-note { padding:10px 11px; color:var(--text-2); background:#FFF8F3; border:1px solid #FBE1D0; border-radius:9px; font-size:9px; line-height:1.6; }
+.source-upload-progress { display:grid; gap:7px; padding:10px 11px; color:var(--text-2); background:#F7FBF8; border:1px solid #D9EBDD; border-radius:9px; font-size:10px; }
+.source-upload-progress progress { width:100%; height:7px; accent-color:var(--primary); }
+.source-upload-progress strong { color:var(--text-2); font-size:9px; font-weight:600; }
 .watermark-settings { display:flex; flex-direction:column; gap:9px; padding:11px; border:1px solid var(--border); border-radius:10px; background:#FCFAF8; }
 .watermark-settings-head,.watermark-file { display:flex; align-items:center; justify-content:space-between; gap:9px; }
 .watermark-settings-head > div,.watermark-file > div { min-width:0; display:flex; flex-direction:column; gap:3px; }
