@@ -283,6 +283,8 @@ class RemixApiTests(unittest.TestCase):
             json={"name": project["name"], "spec": spec},
         )
         self.assertEqual(response.status_code, 200)
+        self.assertIn("updated_at", response.get_json())
+        self.assertNotIn("project", response.get_json())
 
         response = self.client.post(
             f"/api/remix/projects/{project['id']}/plan",
@@ -548,8 +550,12 @@ class RemixApiTests(unittest.TestCase):
             )
         listed = self.client.get("/api/remix/asset-projects").get_json()["asset_projects"]
         current = next(item for item in listed if item["id"] == asset_project_id)
-        self.assertEqual([item["id"] for item in current["structures"]], [structure_id])
-        self.assertEqual([item["id"] for item in current["unclassified_clips"]], [clip_id])
+        self.assertEqual(current["structure_count"], 1)
+        self.assertEqual(current["unclassified_count"], 1)
+        self.assertNotIn("structures", current)
+        detailed = self.client.get(f"/api/remix/asset-projects/{asset_project_id}").get_json()["asset_project"]
+        self.assertEqual([item["id"] for item in detailed["structures"]], [structure_id])
+        self.assertEqual([item["id"] for item in detailed["unclassified_clips"]], [clip_id])
         archived = self.client.post(
             f"/api/remix/asset-structures/{structure_id}/archive", json={"clip_ids": [clip_id]}
         )
@@ -562,8 +568,9 @@ class RemixApiTests(unittest.TestCase):
         self.assertEqual(renamed.get_json()["asset_project"]["name"], "防晒霜夏季素材（已整理）")
         listed = self.client.get("/api/remix/asset-projects").get_json()["asset_projects"]
         current = next(item for item in listed if item["id"] == asset_project_id)
-        self.assertFalse(current["unclassified_clips"])
-        self.assertEqual(current["structures"][0]["clip_count"], 1)
+        self.assertEqual(current["unclassified_count"], 0)
+        detailed = self.client.get(f"/api/remix/asset-projects/{asset_project_id}").get_json()["asset_project"]
+        self.assertEqual(detailed["structures"][0]["clip_count"], 1)
         removed = self.client.delete(f"/api/remix/asset-projects/{asset_project_id}")
         self.assertEqual(removed.status_code, 200)
         fallback_id = removed.get_json()["moved_to"]

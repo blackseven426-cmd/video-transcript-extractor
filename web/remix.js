@@ -14,6 +14,7 @@
     saving: false,
     saveQueued: false,
     savePromise: null,
+    saveTimer: null,
     pollTimer: null,
   };
   const root = () => document.getElementById('remix-root');
@@ -85,12 +86,15 @@
 
   async function open() {
     try {
-      const data = await api(`/api/remix/projects/${state.projectId}`);
+      const [data, latest] = await Promise.all([
+        api(`/api/remix/projects/${state.projectId}`),
+        api(`/api/remix/projects/${state.projectId}/latest-plan`),
+      ]);
       state.project = normalizeProject(data.project);
       state.activeSlotId = state.project.spec.slots[0]?.id || null;
       document.getElementById('editor-project-name').textContent = state.project.name;
       document.title = `${state.project.name} · AI HUB`;
-      await loadLatest();
+      applyLatest(latest);
       render();
       updateSaveLabel('✓ 已保存', false);
     } catch (error) {
@@ -98,14 +102,14 @@
     }
   }
 
-  async function loadLatest() {
-    const data = await api(`/api/remix/projects/${state.projectId}/latest-plan`);
+  function applyLatest(data) {
     state.plan = data.plan;
     state.previewBatch = (data.batches || []).find(item => item.kind === 'preview') || null;
     state.finalBatch = (data.batches || []).find(item => item.kind === 'final') || null;
     if (state.previewBatch?.status === 'running' || state.previewBatch?.status === 'queued') pollBatch(state.previewBatch.id, 'preview');
     else if (state.finalBatch?.status === 'running' || state.finalBatch?.status === 'queued') pollBatch(state.finalBatch.id, 'final');
   }
+  async function loadLatest() { applyLatest(await api(`/api/remix/projects/${state.projectId}/latest-plan`)); }
 
   function calculateCapacity(spec) {
     const slots = spec.slots.filter(slot => slot.enabled !== false);
@@ -282,6 +286,7 @@
 
   async function save() {
     if (!state.project) return false;
+    if (state.saveTimer) { clearTimeout(state.saveTimer); state.saveTimer = null; }
     state.saveQueued = true;
     if (state.savePromise) return state.savePromise;
     state.saving = true; updateSaveLabel('保存中…', true);
@@ -291,21 +296,28 @@
           state.saveQueued = false;
           const payload = JSON.stringify({name: state.project.name, spec: state.project.spec});
           const data = await api(`/api/remix/projects/${state.projectId}`, {method:'PUT',headers:{'Content-Type':'application/json'},body:payload});
-          state.project.updated_at = data.project.updated_at;
+          state.project.updated_at = data.updated_at;
         }
         return true;
       } catch (error) { toast(error.message,'error'); return false; }
     })();
     let success = false;
     try { success = await state.savePromise; }
-    finally { state.savePromise = null; state.saving = false; updateSaveLabel('✓ 已保存', false); }
+    finally { state.savePromise = null; state.saving = false; updateSaveLabel(state.saveTimer ? '等待保存…' : '✓ 已保存', Boolean(state.saveTimer)); }
     return success;
+  }
+
+  function scheduleSave() {
+    if (!state.project) return;
+    clearTimeout(state.saveTimer);
+    updateSaveLabel('等待保存…', true);
+    state.saveTimer = setTimeout(() => { state.saveTimer = null; save(); }, 700);
   }
 
   function updateSaveLabel(text, saving) {
     document.querySelectorAll('.save-state').forEach(label => { label.textContent = text; label.classList.toggle('saving', saving); });
   }
-  function renameProject(name) { state.project.name = name.trim() || '未命名混剪项目'; document.getElementById('editor-project-name').textContent = state.project.name; save(); }
+  function renameProject(name) { state.project.name = name.trim() || '未命名混剪项目'; document.getElementById('editor-project-name').textContent = state.project.name; scheduleSave(); }
   function selectSlot(id) { state.activeSlotId = id; state.clipQuery = ''; render(); }
   function searchClips(value) { state.clipQuery = value; render(); document.querySelector('.compact-search input')?.focus(); }
   function openAssetLibrary(){const slot=activeSlot();if(!slot)return toast('请先创建一个结构段','error');location.href=`/remix/splitter?project_id=${encodeURIComponent(state.projectId)}&slot_id=${encodeURIComponent(slot.id)}`;}
@@ -323,20 +335,20 @@
     const slot=state.project.spec.slots.find(item=>item.id===id); if(!slot||!confirm(`删除「${slot.name}」？其中 ${slot.clip_assets.length} 个素材也会从本地磁盘永久删除。`)) return;
     try { const data=await api(`/api/remix/projects/${state.projectId}/slots/${id}`,{method:'DELETE'}); state.project=normalizeProject(data.project); state.activeSlotId=state.project.spec.slots[0]?.id||null; clearPlan(); render(); toast(`结构段和 ${data.deleted_assets} 个本地素材已删除`,'success'); } catch(error){toast(error.message,'error');}
   }
-  function updateSlot(key,value){const slot=activeSlot();if(!slot)return;slot[key]=value;clearPlan();render();save();}
-  function updateEditMode(value){const slot=activeSlot();if(!slot)return;slot.edit_mode=value==='smart'?'smart':'single';slot.shot_count=slot.edit_mode==='smart'?Math.max(2,Number(slot.shot_count||2)):1;clearPlan();render();save();}
-  function updateShotCount(value){const slot=activeSlot();if(!slot)return;const available=slot.clip_assets.filter(clip=>clip.enabled!==false).length;slot.shot_count=Math.max(2,Math.min(available||2,Number(value)||2));clearPlan();render();save();}
-  function updateSpec(key,value){state.project.spec[key]=value;clearPlan();render();save();}
-  function updateAudioMode(value){state.project.spec.audio_type=value==='bgm_global'?'bgm_global':'bgm_timeline';clearPlan();render();save();}
+  function updateSlot(key,value){const slot=activeSlot();if(!slot)return;slot[key]=value;clearPlan();render();scheduleSave();}
+  function updateEditMode(value){const slot=activeSlot();if(!slot)return;slot.edit_mode=value==='smart'?'smart':'single';slot.shot_count=slot.edit_mode==='smart'?Math.max(2,Number(slot.shot_count||2)):1;clearPlan();render();scheduleSave();}
+  function updateShotCount(value){const slot=activeSlot();if(!slot)return;const available=slot.clip_assets.filter(clip=>clip.enabled!==false).length;slot.shot_count=Math.max(2,Math.min(available||2,Number(value)||2));clearPlan();render();scheduleSave();}
+  function updateSpec(key,value){state.project.spec[key]=value;clearPlan();render();scheduleSave();}
+  function updateAudioMode(value){state.project.spec.audio_type=value==='bgm_global'?'bgm_global':'bgm_timeline';clearPlan();render();scheduleSave();}
   function dragStart(id){state.dragSlotId=id;}
-  function dropSlot(targetId){if(!state.dragSlotId||state.dragSlotId===targetId)return;const slots=state.project.spec.slots;const from=slots.findIndex(x=>x.id===state.dragSlotId),to=slots.findIndex(x=>x.id===targetId);const[moved]=slots.splice(from,1);slots.splice(to,0,moved);state.dragSlotId=null;clearPlan();render();save();}
+  function dropSlot(targetId){if(!state.dragSlotId||state.dragSlotId===targetId)return;const slots=state.project.spec.slots;const from=slots.findIndex(x=>x.id===state.dragSlotId),to=slots.findIndex(x=>x.id===targetId);const[moved]=slots.splice(from,1);slots.splice(to,0,moved);state.dragSlotId=null;clearPlan();render();scheduleSave();}
 
   async function upload(kind,slotId,files){if(!files?.length)return;const form=new FormData();form.append('kind',kind);if(slotId)form.append('slot_id',slotId);Array.from(files).forEach(file=>form.append('files',file));toast(`正在检测并上传 ${files.length} 个文件…`);try{const data=await api(`/api/remix/projects/${state.projectId}/media`,{method:'POST',body:form});if(kind==='clip')activeSlot().clip_assets.push(...data.assets);else assignAudioRanges(data.assets);clearPlan();render();await save();toast(`已上传并检测 ${data.assets.length} 个文件`,'success');}catch(error){toast(error.message,'error');}}
   const uploadAudio=files=>upload('audio',null,files);
 
-  function updateAsset(kind,id,key,value){const assets=kind==='clip'?activeSlot().clip_assets:state.project.spec.audio_assets;const asset=assets.find(item=>item.id===id);if(asset)asset[key]=value;clearPlan();render();save();}
+  function updateAsset(kind,id,key,value){const assets=kind==='clip'?activeSlot().clip_assets:state.project.spec.audio_assets;const asset=assets.find(item=>item.id===id);if(asset)asset[key]=value;clearPlan();render();scheduleSave();}
   function assignAudioRanges(assets){const spec=state.project.spec,slotCount=Math.max(1,spec.slots.length);if(spec.audio_type==='bgm_global'){assets.forEach(audio=>{audio.start_slot=1;audio.end_slot=slotCount;audio.enabled=true;spec.audio_assets.push(audio);});return;}if(!spec.audio_assets.length){assets.forEach((audio,index)=>{if(assets.length<=slotCount){audio.start_slot=Math.floor(index*slotCount/assets.length)+1;audio.end_slot=Math.max(audio.start_slot,Math.floor((index+1)*slotCount/assets.length));}else{audio.start_slot=audio.end_slot=index%slotCount+1;}audio.enabled=true;spec.audio_assets.push(audio);});return;}const enabled=spec.audio_assets.filter(item=>item.enabled!==false),groups=[...new Map(enabled.map(item=>[`${item.start_slot||1}:${item.end_slot||slotCount}`,{start:Number(item.start_slot||1),end:Number(item.end_slot||slotCount)}])).values()],occupied=new Set();groups.forEach(group=>{for(let i=group.start;i<=group.end;i++)occupied.add(i);});assets.forEach((audio,index)=>{const available=Array.from({length:slotCount},(_,i)=>i+1).find(slot=>!occupied.has(slot));const group=available?{start:available,end:available}:groups[index%Math.max(1,groups.length)]||{start:1,end:slotCount};audio.start_slot=group.start;audio.end_slot=group.end;audio.enabled=true;spec.audio_assets.push(audio);if(available){occupied.add(available);groups.push(group);}});}
-  function updateAudioRange(id,key,value){const audio=state.project.spec.audio_assets.find(item=>item.id===id);if(!audio)return;audio[key]=Number(value);if(key==='start_slot'&&audio.end_slot<audio.start_slot)audio.end_slot=audio.start_slot;if(key==='end_slot'&&audio.start_slot>audio.end_slot)audio.start_slot=audio.end_slot;clearPlan();render();save();}
+  function updateAudioRange(id,key,value){const audio=state.project.spec.audio_assets.find(item=>item.id===id);if(!audio)return;audio[key]=Number(value);if(key==='start_slot'&&audio.end_slot<audio.start_slot)audio.end_slot=audio.start_slot;if(key==='end_slot'&&audio.start_slot>audio.end_slot)audio.start_slot=audio.end_slot;clearPlan();render();scheduleSave();}
   async function deleteAsset(kind,id,encodedName){const name=decodeURIComponent(encodedName);if(!confirm(`确定删除「${name}」？文件会从本地磁盘永久删除，已有成片不受影响。`))return;try{const data=await api(`/api/remix/projects/${state.projectId}/media/${id}`,{method:'DELETE'});state.project=normalizeProject(data.project);if(!state.project.spec.slots.some(slot=>slot.id===state.activeSlotId))state.activeSlotId=state.project.spec.slots[0]?.id||null;clearPlan();render();toast('素材及本地文件已删除','success');}catch(error){toast(error.message,'error');}}
   function toggleAudio(id,button){const audio=document.getElementById(`audio-${id}`);if(!audio)return;if(audio.paused){document.querySelectorAll('.editor-audio-item audio').forEach(item=>{if(item!==audio)item.pause();});audio.play();button.textContent='❚❚';audio.onended=()=>button.textContent='▶';}else{audio.pause();button.textContent='▶';}}
 

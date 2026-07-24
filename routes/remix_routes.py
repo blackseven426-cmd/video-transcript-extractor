@@ -203,6 +203,37 @@ def _serialize_asset_projects(rows):
     return projects
 
 
+def _serialize_asset_project_summaries(rows):
+    """素材项目列表只返回文件夹摘要，避免一次传输所有片段。"""
+    projects = [dict(row) for row in rows]
+    if not projects:
+        return projects
+    project_ids = [project["id"] for project in projects]
+    placeholders = ",".join("?" for _ in project_ids)
+    user = projects[0]["user"]
+    with db_conn() as conn:
+        structure_rows = conn.execute(
+            f"SELECT asset_project_id,COUNT(*) AS count FROM remix_asset_structures "
+            f"WHERE user=? AND asset_project_id IN ({placeholders}) GROUP BY asset_project_id",
+            [user, *project_ids],
+        ).fetchall()
+        unclassified_rows = conn.execute(
+            f"SELECT p.asset_project_id,COUNT(*) AS count FROM split_clips c "
+            f"JOIN split_projects p ON p.id=c.split_project_id "
+            f"WHERE p.user=? AND c.user=? AND c.status='done' "
+            f"AND p.asset_project_id IN ({placeholders}) "
+            f"AND NOT EXISTS (SELECT 1 FROM remix_asset_structure_clips a WHERE a.split_clip_id=c.id) "
+            f"GROUP BY p.asset_project_id",
+            [user, user, *project_ids],
+        ).fetchall()
+    structure_counts = {row["asset_project_id"]: row["count"] for row in structure_rows}
+    unclassified_counts = {row["asset_project_id"]: row["count"] for row in unclassified_rows}
+    for project in projects:
+        project["structure_count"] = structure_counts.get(project["id"], 0)
+        project["unclassified_count"] = unclassified_counts.get(project["id"], 0)
+    return projects
+
+
 def _create_split_projects(files, source_project_id=None, asset_project_id=None):
     if not files:
         raise ValueError("请选择至少一条源成片")
@@ -337,7 +368,7 @@ def remix_asset_projects():
                 "SELECT * FROM remix_asset_projects WHERE user=? ORDER BY updated_at DESC,created_at DESC",
                 (session["user"],),
             ).fetchall()
-        return jsonify({"asset_projects": _serialize_asset_projects(rows)})
+        return jsonify({"asset_projects": _serialize_asset_project_summaries(rows)})
     name = str((request.get_json(silent=True) or {}).get("name") or "").strip()[:80]
     if not name:
         return jsonify({"error": "请输入素材项目名称"}), 400
@@ -353,11 +384,13 @@ def remix_asset_projects():
     return jsonify({"asset_project": _serialize_asset_projects([_asset_project_row(asset_project_id)])[0]}), 201
 
 
-@remix_bp.route("/api/remix/asset-projects/<asset_project_id>", methods=["PUT", "DELETE"])
+@remix_bp.route("/api/remix/asset-projects/<asset_project_id>", methods=["GET", "PUT", "DELETE"])
 def remix_asset_project(asset_project_id):
     asset_project = _asset_project_row(asset_project_id)
     if not asset_project:
         return jsonify({"error": "素材项目不存在或无权访问"}), 404
+    if request.method == "GET":
+        return jsonify({"asset_project": _serialize_asset_projects([asset_project])[0]})
     if request.method == "PUT":
         name = str((request.get_json(silent=True) or {}).get("name") or "").strip()[:80]
         if not name:
@@ -635,7 +668,8 @@ def remix_project(project_id):
             "UPDATE mix_projects SET name=?,spec_json=?,updated_at=? WHERE id=? AND user=?",
             (name, json.dumps(spec, ensure_ascii=False), now, project_id, session["user"]),
         )
-    return jsonify({"project": _serialize_project(_project_row(project_id))})
+    # 编辑页已在浏览器中持有完整 spec，保存后只返回版本时间，避免把全部素材元数据回传一次。
+    return jsonify({"updated_at": now})
 
 
 @remix_bp.route("/api/remix/projects/<project_id>/media", methods=["POST"])
