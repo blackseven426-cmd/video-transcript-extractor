@@ -241,12 +241,26 @@ class RemixEncodingTests(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 1, "", "Cannot load libcuda.so")
             return subprocess.CompletedProcess(command, 0, "", "")
 
-        with patch.object(video_encoder, "REMIX_VIDEO_ENCODER", "auto"), patch.object(video_encoder.subprocess, "run", side_effect=fake_run):
+        with patch.object(video_encoder, "REMIX_VIDEO_ENCODER", "auto"), patch.object(video_encoder, "available_h264_encoders", return_value=("h264_nvenc", "libx264")), patch.object(video_encoder.subprocess, "run", side_effect=fake_run):
             selected = video_encoder.run_video_encode(lambda encoder: ["ffmpeg", "-c:v", encoder], label="测试")
 
         self.assertEqual(selected, "libx264")
         self.assertEqual(calls[0][-1], "h264_nvenc")
         self.assertEqual(calls[1][-1], "libx264")
+
+    def test_auto_encoder_uses_amd_amf_when_available(self):
+        calls = []
+
+        def fake_run(command, **_kwargs):
+            calls.append(command)
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with patch.object(video_encoder, "REMIX_VIDEO_ENCODER", "auto"), patch.object(video_encoder, "available_h264_encoders", return_value=("h264_amf", "libx264")), patch.object(video_encoder.subprocess, "run", side_effect=fake_run):
+            selected = video_encoder.run_video_encode(lambda encoder: ["ffmpeg", "-c:v", encoder], label="AMD 测试")
+
+        self.assertEqual(selected, "h264_amf")
+        self.assertEqual(calls[0][-1], "h264_amf")
+        self.assertIn("h264_amf", video_encoder.video_codec_args("h264_amf", "ignored", 28))
 
     def test_remix_worker_limits_follow_requested_defaults(self):
         with patch.object(remix_renderer, "REMIX_RENDER_WORKERS", 3), patch.object(remix_renderer, "REMIX_PREVIEW_WORKERS", 2), patch.object(remix_splitter, "REMIX_SPLIT_WORKERS", 2):
@@ -700,7 +714,7 @@ class RemixApiTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(proxy))
         thumbnails = json.loads(split_project["thumbnails_json"])
         self.assertGreaterEqual(len(thumbnails), 10)
-        self.assertTrue(all(item["path"].endswith(".png") and os.path.isfile(item["path"]) for item in thumbnails))
+        self.assertTrue(all(item["path"].endswith(".jpg") and os.path.isfile(item["path"]) for item in thumbnails))
         self.assertEqual(task["status"], "done")
 
         clip_id = "clip-" + uuid.uuid4().hex
@@ -739,7 +753,7 @@ class RemixApiTests(unittest.TestCase):
         self.assertEqual(cached_frame_response.status_code, 200)
         cached_frame_response.close()
 
-    def test_batch_split_prepare_generates_png_timelines_for_every_source(self):
+    def test_batch_split_prepare_generates_jpeg_timelines_for_every_source(self):
         project = self.create_project()
         jobs = []
         for index in range(5):

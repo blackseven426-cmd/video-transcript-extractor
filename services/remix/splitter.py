@@ -44,8 +44,43 @@ def _mark_task(task_id, **fields):
         conn.execute(f"UPDATE tasks SET {columns} WHERE id=?", [*fields.values(), task_id])
 
 
+def _build_proxy(source_path, proxy_path):
+    def proxy_command(encoder):
+        return [
+            "ffmpeg", "-y", "-i", source_path,
+            "-vf", "scale=trunc(min(960\\,iw)/2)*2:-2",
+            *video_codec_args(encoder, "p1" if encoder == "h264_nvenc" else "ultrafast", "28"),
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", proxy_path,
+        ]
+    with _SPLIT_LIMITER:
+        run_video_encode(proxy_command, timeout=1800, label="画面拆分预处理")
+
+
+def _build_timeline_thumbnails(source_path, duration, thumbnails_dir):
+    os.makedirs(thumbnails_dir, exist_ok=True)
+    thumbnail_count = min(180, max(12, int(math.ceil(duration * 4))))
+    sample_rate = max(1 / duration, (thumbnail_count - 1) / duration)
+    target_pattern = os.path.join(thumbnails_dir, "%04d.jpg")
+    _run([
+        "ffmpeg", "-y", "-i", source_path, "-map", "0:v:0",
+        "-vf", f"fps={sample_rate:.9f},scale=160:-2", "-frames:v", str(thumbnail_count),
+        "-c:v", "mjpeg", "-q:v", "4", "-threads", "1", "-start_number", "0", target_pattern,
+    ], timeout=600)
+    thumbnails = []
+    for index in range(thumbnail_count):
+        target = os.path.join(thumbnails_dir, f"{index:04d}.jpg")
+        if os.path.isfile(target):
+            thumbnails.append({
+                "time": round(min(duration, duration * index / max(1, thumbnail_count - 1)), 3),
+                "path": target,
+            })
+    if not thumbnails:
+        raise RuntimeError("时间轴缩略图未生成")
+    return thumbnails
+
+
 def prepare_split_project(split_project_id, task_id, proxy_path, thumbnails_dir):
-    """生成可快速浏览的代理视频和高密度 PNG 时间轴缩略图。"""
+    """生成可快速浏览的代理视频和高密度 JPEG 时间轴缩略图。"""
     _mark_task(task_id, status="running", done=0)
     try:
         with db_conn() as conn:
@@ -53,36 +88,13 @@ def prepare_split_project(split_project_id, task_id, proxy_path, thumbnails_dir)
         if not project:
             raise RuntimeError("拆分项目不存在")
         os.makedirs(os.path.dirname(proxy_path), exist_ok=True)
-        def proxy_command(encoder):
-            return [
-                "ffmpeg", "-y", "-i", project["source_path"],
-                "-vf", "scale=trunc(min(960\\,iw)/2)*2:-2",
-                *video_codec_args(encoder, "p1" if encoder == "h264_nvenc" else "ultrafast", "28"),
-                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", proxy_path,
-            ]
-        with _SPLIT_LIMITER:
-            run_video_encode(proxy_command, timeout=1800, label="画面拆分预处理")
-        os.makedirs(thumbnails_dir, exist_ok=True)
         duration = max(0.01, float(project["duration"] or 0))
-        fps = max(1.0, float(project["fps"] or 30))
-        thumbnail_count = min(180, max(12, int(math.ceil(duration * 4))))
-        sample_rate = max(1 / duration, (thumbnail_count - 1) / duration)
-        target_pattern = os.path.join(thumbnails_dir, "%04d.png")
-        _run([
-            "ffmpeg", "-y", "-i", project["source_path"], "-map", "0:v:0",
-            "-vf", f"fps={sample_rate:.9f},scale=160:-2", "-frames:v", str(thumbnail_count),
-            "-c:v", "png", "-threads", "1", "-start_number", "0", target_pattern,
-        ], timeout=600)
-        thumbnails = []
-        for index in range(thumbnail_count):
-            target = os.path.join(thumbnails_dir, f"{index:04d}.png")
-            if os.path.isfile(target):
-                thumbnails.append({
-                    "time": round(min(duration, duration * index / max(1, thumbnail_count - 1)), 3),
-                    "path": target,
-                })
-        if not thumbnails:
-            raise RuntimeError("时间轴缩略图未生成")
+        # 代理视频主要受编码器限制；总览缩略图主要受 CPU / 磁盘限制，可并行处理。
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="remix-split-prepare") as executor:
+            proxy_future = executor.submit(_build_proxy, project["source_path"], proxy_path)
+            thumbnail_future = executor.submit(_build_timeline_thumbnails, project["source_path"], duration, thumbnails_dir)
+            proxy_future.result()
+            thumbnails = thumbnail_future.result()
         with db_conn() as conn:
             conn.execute(
                 "UPDATE split_projects SET status='ready',proxy_path=?,thumbnails_json=?,error=NULL,updated_at=? WHERE id=?",

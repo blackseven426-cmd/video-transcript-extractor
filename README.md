@@ -358,7 +358,7 @@ Sheet 名会作为“产品”名称。多 Sheet 文件可以在页面中选择�
 
 视频差异度只比较各结构使用的素材 ID 和镜头顺序，不参考 BGM、音量等音频信息，也不是逐帧画面相似度的 AI 分析。它表示当前预览批次中某个组合相对其他组合的平均结构差异，用于把更不相似的画面组合优先展示。
 
-混剪视频重编码默认使用 `REMIX_VIDEO_ENCODER=auto`：优先调用 FFmpeg 的 `h264_nvenc`，若 NVIDIA 编码器初始化或编码失败，会自动以 `libx264` 重试同一条任务。音频混合、缩略图生成和 ZIP 打包仍主要消耗 CPU。
+混剪视频重编码默认使用 `REMIX_VIDEO_ENCODER=auto`：启动后会检测 FFmpeg 可用编码器，优先调用 `h264_nvenc`（NVIDIA）或 `h264_amf`（AMD）；硬件编码不可用时，会自动以 `libx264` 重试同一条任务。画面拆分预处理会并行生成代理视频和 JPEG 时间轴总览缩略图；精准逐帧帧条仍使用 PNG，保证人工打点质量。音频混合和 ZIP 打包仍主要消耗 CPU。
 
 默认并发上限为：高清成片 `3`、低清预览 `2`、画面拆分 `2`。这是进程级 FFmpeg 上限：多个项目同时提交时也会共用这些额度，避免显存被无上限任务耗尽。素材分辨率、总时长、镜头数量、输出分辨率、FPS 和磁盘读写速度仍会影响生成时间。
 
@@ -414,7 +414,7 @@ ZIP 使用封装方式集中交付多个 MP4。视频文件本身已经压缩，
 | `REMIX_MEDIA_DIR` | 混剪项目原始视频和 BGM 目录 | `data/remix_media/` |
 | `REMIX_OUTPUT_DIR` | 混剪低清预览和高清成片目录 | `data/remix_outputs/` |
 | `REMIX_SPLIT_DIR` | 素材工作台的源成片、代理视频、缩略图与拆分片段目录 | `data/remix_splits/` |
-| `REMIX_VIDEO_ENCODER` | `auto` 优先 `h264_nvenc`，失败回退 `libx264`；也可显式设为 `h264_nvenc` 或 `libx264` | `auto` |
+| `REMIX_VIDEO_ENCODER` | `auto` 自动选择 `h264_nvenc`（NVIDIA）或 `h264_amf`（AMD），失败回退 `libx264`；也可显式设为三者之一 | `auto` |
 | `REMIX_RENDER_WORKERS` | 高清成片 FFmpeg 并发上限 | `3` |
 | `REMIX_PREVIEW_WORKERS` | 低清预览 FFmpeg 并发上限 | `2` |
 | `REMIX_SPLIT_WORKERS` | 画面拆分预处理与片段导出 FFmpeg 并发上限 | `2` |
@@ -588,7 +588,7 @@ python3 -m unittest tests.test_remix -v
 - 输入解析主要针对 `.xlsx`；部分上传控件虽然允许 `.xls`，底层流程并不完整支持旧格式。
 - 内网直链表使用固定列位置，不按表头自动识别。
 - 实时任务状态保存在内存中，服务重启后不能续跑。
-- `REMIX_VIDEO_ENCODER=auto` 已支持 NVIDIA `h264_nvenc` 并在失败时自动回退 `libx264`；Apple VideoToolbox 等其他硬件编码器尚未接入。
+- `REMIX_VIDEO_ENCODER=auto` 已支持 NVIDIA `h264_nvenc` 和 AMD `h264_amf`，并在硬件编码失败时自动回退 `libx264`；Apple VideoToolbox 等其他硬件编码器尚未接入。
 - 视频差异度是基于结构、素材 ID 和镜头顺序的元数据评分，不是逐帧视觉相似度分析。
 - 主项目尚未声明许可证；`AsrTools/` 使用其自身许可证。
 

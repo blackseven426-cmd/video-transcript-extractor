@@ -1309,7 +1309,7 @@ input:focus,select:focus,textarea:focus { box-shadow:0 0 0 3px rgba(255,122,47,.
 .precision-frame-panel small { color:var(--text-3); font-size:7px; }
 .precision-frame-strip { display:flex; min-height:72px; gap:4px; overflow-x:auto; align-items:stretch; }
 .precision-frame-strip > span { display:flex; align-items:center; color:var(--text-3); font-size:8px; }
-.precision-frame { flex:0 0 74px; padding:0; overflow:hidden; border:1px solid transparent; border-radius:6px; background:#231F1C; }
+.precision-frame { flex:0 0 74px; padding:0; overflow:hidden; border:1px solid transparent; border-radius:6px; background:#231F1C; cursor:crosshair; }
 .precision-frame img { display:block; width:100%; height:54px; object-fit:cover; }
 .precision-frame small { display:block; padding:3px 2px; color:#fff; font-size:6px; line-height:1; }
 .precision-frame.active { border-color:var(--primary); box-shadow:0 0 0 2px rgba(255,122,47,.18); }
