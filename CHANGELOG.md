@@ -4,6 +4,39 @@
 
 迭代节奏对照 3-6 月操盘路线图（路线图 SVG 不进库，单独保管在 `D:\软件\claude code\diagrams\`）。
 
+## [v0.2.1-amd-split-acceleration] - 2026-07-25
+
+### AMD 编码与画面拆分加速
+
+- `REMIX_VIDEO_ENCODER=auto` 会按当前 FFmpeg 能力优先选择 NVIDIA `h264_nvenc`、AMD `h264_amf` 或 CPU `libx264`；硬件编码初始化失败时，自动回退到 `libx264` 完成同一任务。
+- 画面拆分预处理改为并行生成代理视频与时间轴总览；总览缩略图改为 JPEG，减少生成时间、磁盘读写与页面加载体积。
+- 精准帧条继续使用 PNG，避免为速度牺牲逐帧打点时的核对质量。
+- 人工拆分改为“上方总览粗定位 → 下方精准帧条直接打点”：点击精准帧会立即创建正式切点，已存在切点时直接选中该切点；`M` 仍可作为键盘快捷方式。
+
+### Windows 升级说明
+
+本次需要同步以下文件，**不要覆盖** `.env`、`platform.db`、`data/`、`uploads/`：
+
+```text
+services\remix\video_encoder.py
+services\remix\splitter.py
+web\remix-splitter.js
+web\app.css
+```
+
+Windows AMD 机器请在 `.env` 保持：
+
+```dotenv
+REMIX_VIDEO_ENCODER=auto
+REMIX_SPLIT_WORKERS=2
+```
+
+替换后重启 AI HUB，并在浏览器按 `Ctrl + F5` 强制刷新。可用以下命令确认 FFmpeg 具备 AMD 编码器：
+
+```powershell
+ffmpeg -hide_banner -encoders | findstr /I "h264_amf"
+```
+
 ## [v0.2.0-remix-performance] - 2026-07-24
 
 ### 混剪工作台性能更新
