@@ -1104,6 +1104,12 @@ def remix_export_split_clips(split_project_id):
         return jsonify({"error": "拆分项目不存在或无权访问"}), 404
     if split_project["status"] != "ready":
         return jsonify({"error": "源成片尚未准备完成"}), 409
+    data = request.get_json(silent=True) or {}
+    has_start = "start_frame" in data
+    has_end = "end_frame" in data
+    if has_start != has_end:
+        return jsonify({"error": "请同时提供片段起始帧和结束帧"}), 400
+
     with db_conn() as conn:
         running = conn.execute(
             "SELECT id FROM tasks WHERE user=? AND type IN ('split_prepare','split_export') AND input_path=? AND status IN ('queued','running')",
@@ -1115,27 +1121,45 @@ def remix_export_split_clips(split_project_id):
             "SELECT * FROM split_markers WHERE split_project_id=? AND user=? ORDER BY frame_number",
             (split_project_id, session["user"]),
         ).fetchall()]
-        old_refs = conn.execute(
-            "SELECT COUNT(*) FROM split_clip_refs WHERE split_clip_id IN (SELECT id FROM split_clips WHERE split_project_id=?)",
-            (split_project_id,),
-        ).fetchone()[0] + conn.execute(
-            "SELECT COUNT(*) FROM remix_asset_structure_clips WHERE split_clip_id IN (SELECT id FROM split_clips WHERE split_project_id=?)",
-            (split_project_id,),
-        ).fetchone()[0]
-        if old_refs:
-            return jsonify({"error": "已有导出片段被结构素材池引用，不能覆盖导出；请新建拆分项目或先解除引用"}), 409
-        old_paths = [item["stored_path"] for item in conn.execute(
-            "SELECT stored_path FROM split_clips WHERE split_project_id=?", (split_project_id,)
-        ).fetchall()]
-        conn.execute("DELETE FROM split_clips WHERE split_project_id=?", (split_project_id,))
+        all_boundaries = _split_boundaries(split_project, markers)
+        if not all_boundaries:
+            return jsonify({"error": "至少需要有效的片段边界"}), 400
+        old_paths = []
+        if has_start:
+            try:
+                requested_boundary = (int(data["start_frame"]), int(data["end_frame"]))
+            except (TypeError, ValueError):
+                return jsonify({"error": "片段帧范围无效"}), 400
+            if requested_boundary not in all_boundaries:
+                return jsonify({"error": "该候选片段已过期，请刷新时间轴后重试"}), 409
+            existing = conn.execute(
+                "SELECT id,status FROM split_clips WHERE split_project_id=? AND start_frame=? AND end_frame=?",
+                (split_project_id, *requested_boundary),
+            ).fetchone()
+            if existing:
+                return jsonify({"error": "该片段已在导出或已完成，请直接预览"}), 409
+            boundaries = [requested_boundary]
+        else:
+            boundaries = all_boundaries
+            old_refs = conn.execute(
+                "SELECT COUNT(*) FROM split_clip_refs WHERE split_clip_id IN (SELECT id FROM split_clips WHERE split_project_id=?)",
+                (split_project_id,),
+            ).fetchone()[0] + conn.execute(
+                "SELECT COUNT(*) FROM remix_asset_structure_clips WHERE split_clip_id IN (SELECT id FROM split_clips WHERE split_project_id=?)",
+                (split_project_id,),
+            ).fetchone()[0]
+            if old_refs:
+                return jsonify({"error": "已有导出片段被结构素材池引用，不能覆盖导出；请新建拆分项目或先解除引用"}), 409
+            old_paths = [item["stored_path"] for item in conn.execute(
+                "SELECT stored_path FROM split_clips WHERE split_project_id=?", (split_project_id,)
+            ).fetchall()]
+            conn.execute("DELETE FROM split_clips WHERE split_project_id=?", (split_project_id,))
+
     for path in old_paths:
         if path and os.path.isfile(path):
             os.remove(path)
 
     fps = max(1.0, float(split_project.get("fps") or 30))
-    boundaries = _split_boundaries(split_project, markers)
-    if not boundaries:
-        return jsonify({"error": "至少需要有效的片段边界"}), 400
     clips_dir = os.path.join(_split_project_dir(session["user"], split_project["mix_project_id"], split_project_id), "clips")
     task_id = uuid.uuid4().hex
     now = _now()
@@ -1148,8 +1172,9 @@ def remix_export_split_clips(split_project_id):
         for index, (start_frame, end_frame) in enumerate(boundaries, 1):
             clip_id = uuid.uuid4().hex
             start_seconds, end_seconds = start_frame / fps, end_frame / fps
-            name = f"片段 {index:02d}｜{_timecode(start_seconds, fps)}–{_timecode(end_seconds, fps)}"
-            path = os.path.join(clips_dir, f"clip_{index:02d}_{clip_id[:8]}.mp4")
+            segment_index = all_boundaries.index((start_frame, end_frame)) + 1
+            name = f"片段 {segment_index:02d}｜{_timecode(start_seconds, fps)}–{_timecode(end_seconds, fps)}"
+            path = os.path.join(clips_dir, f"clip_{segment_index:02d}_{clip_id[:8]}.mp4")
             conn.execute(
                 "INSERT INTO split_clips(id,split_project_id,user,start_frame,end_frame,start_seconds,end_seconds,name,stored_path,duration,status,created_at,updated_at) "
                 "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -1329,6 +1354,100 @@ def remix_archive_unclassified_clips(structure_id):
         conn.execute("UPDATE remix_asset_structures SET updated_at=? WHERE id=?", (now, structure_id))
         conn.execute("UPDATE remix_asset_projects SET updated_at=? WHERE id=?", (now, structure["asset_project_id"]))
     return jsonify({"archived": archived, "skipped": len(clip_ids) - archived})
+
+
+@remix_bp.route("/api/remix/asset-structures/<structure_id>/clips/<clip_id>", methods=["DELETE"])
+def remix_remove_asset_structure_clip(structure_id, clip_id):
+    """只解除片段在当前素材结构中的归类，不删除视频文件。"""
+    with db_conn() as conn:
+        structure = conn.execute(
+            "SELECT * FROM remix_asset_structures WHERE id=? AND user=?", (structure_id, session["user"])
+        ).fetchone()
+        if not structure:
+            return jsonify({"error": "素材结构不存在或无权访问"}), 404
+        reference = conn.execute(
+            "SELECT id FROM remix_asset_structure_clips WHERE structure_id=? AND split_clip_id=? AND user=?",
+            (structure_id, clip_id, session["user"]),
+        ).fetchone()
+        if not reference:
+            return jsonify({"error": "该片段不在当前素材结构中"}), 404
+        now = _now()
+        conn.execute("DELETE FROM remix_asset_structure_clips WHERE id=?", (reference["id"],))
+        conn.execute("UPDATE remix_asset_structures SET updated_at=? WHERE id=?", (now, structure_id))
+        conn.execute("UPDATE remix_asset_projects SET updated_at=? WHERE id=?", (now, structure["asset_project_id"]))
+    return jsonify({"ok": True, "removed": True})
+
+
+@remix_bp.route("/api/remix/asset-structures/<source_structure_id>/clips/<clip_id>/move", methods=["POST"])
+def remix_move_asset_structure_clip(source_structure_id, clip_id):
+    """在同一素材项目内移动片段归类，仅调整引用关系。"""
+    target_structure_id = str((request.get_json(silent=True) or {}).get("target_structure_id") or "")
+    if not target_structure_id or target_structure_id == source_structure_id:
+        return jsonify({"error": "请选择其他目标结构"}), 400
+    with db_conn() as conn:
+        source = conn.execute(
+            "SELECT * FROM remix_asset_structures WHERE id=? AND user=?", (source_structure_id, session["user"])
+        ).fetchone()
+        target = conn.execute(
+            "SELECT * FROM remix_asset_structures WHERE id=? AND user=?", (target_structure_id, session["user"])
+        ).fetchone()
+        if not source or not target:
+            return jsonify({"error": "源结构或目标结构不存在"}), 404
+        if source["asset_project_id"] != target["asset_project_id"]:
+            return jsonify({"error": "片段只能移动到同一素材项目内的结构"}), 400
+        reference = conn.execute(
+            "SELECT id FROM remix_asset_structure_clips WHERE structure_id=? AND split_clip_id=? AND user=?",
+            (source_structure_id, clip_id, session["user"]),
+        ).fetchone()
+        if not reference:
+            return jsonify({"error": "该片段不在当前素材结构中"}), 404
+        duplicate = conn.execute(
+            "SELECT id FROM remix_asset_structure_clips WHERE structure_id=? AND split_clip_id=? AND user=?",
+            (target_structure_id, clip_id, session["user"]),
+        ).fetchone()
+        now = _now()
+        if not duplicate:
+            conn.execute(
+                "INSERT INTO remix_asset_structure_clips(id,structure_id,split_clip_id,user,created_at) VALUES(?,?,?,?,?)",
+                (uuid.uuid4().hex, target_structure_id, clip_id, session["user"], now),
+            )
+        conn.execute("DELETE FROM remix_asset_structure_clips WHERE id=?", (reference["id"],))
+        conn.execute(
+            "UPDATE remix_asset_structures SET updated_at=? WHERE id IN (?,?)",
+            (now, source_structure_id, target_structure_id),
+        )
+        conn.execute("UPDATE remix_asset_projects SET updated_at=? WHERE id=?", (now, source["asset_project_id"]))
+    return jsonify({"ok": True, "moved": True, "already_in_target": bool(duplicate)})
+
+
+@remix_bp.route("/api/remix/library-clips/<clip_id>", methods=["DELETE"])
+def remix_delete_library_clip(clip_id):
+    """永久删除素材库视频及全部归类；已被混剪项目引用时保留。"""
+    with db_conn() as conn:
+        clip = conn.execute("SELECT * FROM split_clips WHERE id=? AND user=?", (clip_id, session["user"])).fetchone()
+        if not clip:
+            return jsonify({"error": "素材片段不存在或无权访问"}), 404
+        project_refs = conn.execute(
+            "SELECT COUNT(*) FROM split_clip_refs WHERE split_clip_id=?", (clip_id,)
+        ).fetchone()[0]
+        if project_refs:
+            return jsonify({"error": "该视频已被混剪项目使用，不能永久删除"}), 409
+        structure_ids = [row["structure_id"] for row in conn.execute(
+            "SELECT structure_id FROM remix_asset_structure_clips WHERE split_clip_id=? AND user=?", (clip_id, session["user"])
+        ).fetchall()]
+        conn.execute("DELETE FROM remix_asset_structure_clips WHERE split_clip_id=? AND user=?", (clip_id, session["user"]))
+        conn.execute("DELETE FROM split_clips WHERE id=? AND user=?", (clip_id, session["user"]))
+        now = _now()
+        if structure_ids:
+            placeholders = ",".join("?" for _ in structure_ids)
+            conn.execute(
+                f"UPDATE remix_asset_structures SET updated_at=? WHERE id IN ({placeholders})",
+                [now, *structure_ids],
+            )
+    for path in (clip["stored_path"], os.path.splitext(clip["stored_path"])[0] + ".poster.png"):
+        if path and os.path.isfile(path):
+            os.remove(path)
+    return jsonify({"ok": True, "deleted": True})
 
 
 @remix_bp.route("/api/remix/projects/<project_id>/asset-structures/<structure_id>/import", methods=["POST"])

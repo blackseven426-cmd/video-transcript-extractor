@@ -607,6 +607,55 @@ class RemixApiTests(unittest.TestCase):
         self.assertEqual(moved_source["asset_project_id"], fallback_id)
         self.assertEqual(self.client.delete(f"/api/remix/asset-projects/{fallback_id}").status_code, 409)
 
+    def test_library_clip_can_move_remove_and_delete_without_copying_file(self):
+        asset_project = self.client.post("/api/remix/asset-projects", json={"name": "素材操作测试"}).get_json()["asset_project"]
+        source = self.client.post(
+            "/api/remix/asset-structures", json={"name": "钩子", "asset_project_id": asset_project["id"]}
+        ).get_json()["structure"]
+        target = self.client.post(
+            "/api/remix/asset-structures", json={"name": "卖点", "asset_project_id": asset_project["id"]}
+        ).get_json()["structure"]
+        project = self.create_project()
+        split_id, source_path = self._ready_split_project(project, "素材操作源成片")
+        clip_id = "clip-" + uuid.uuid4().hex
+        clip_path = os.path.join(os.path.dirname(source_path), "clips", "asset.mp4")
+        os.makedirs(os.path.dirname(clip_path), exist_ok=True)
+        with open(clip_path, "wb") as handle:
+            handle.write(b"asset")
+        now = remix_routes._now()
+        with db.db_conn() as connection:
+            connection.execute("UPDATE split_projects SET asset_project_id=? WHERE id=?", (asset_project["id"], split_id))
+            connection.execute(
+                "INSERT INTO split_clips(id,split_project_id,user,start_frame,end_frame,start_seconds,end_seconds,name,stored_path,duration,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (clip_id, split_id, "owner", 0, 24, 0, 1, "可移动素材", clip_path, 1, "done", now, now),
+            )
+            connection.execute(
+                "INSERT INTO remix_asset_structure_clips(id,structure_id,split_clip_id,user,created_at) VALUES(?,?,?,?,?)",
+                (uuid.uuid4().hex, source["id"], clip_id, "owner", now),
+            )
+
+        moved = self.client.post(
+            f"/api/remix/asset-structures/{source['id']}/clips/{clip_id}/move",
+            json={"target_structure_id": target["id"]},
+        )
+        self.assertEqual(moved.status_code, 200)
+        self.assertTrue(os.path.isfile(clip_path))
+        with db.db_conn() as connection:
+            refs = connection.execute(
+                "SELECT structure_id FROM remix_asset_structure_clips WHERE split_clip_id=? ORDER BY structure_id", (clip_id,)
+            ).fetchall()
+        self.assertEqual([row["structure_id"] for row in refs], [target["id"]])
+
+        removed = self.client.delete(f"/api/remix/asset-structures/{target['id']}/clips/{clip_id}")
+        self.assertEqual(removed.status_code, 200)
+        self.assertTrue(os.path.isfile(clip_path))
+        self.client.post(f"/api/remix/asset-structures/{target['id']}/archive", json={"clip_ids": [clip_id]})
+        deleted = self.client.delete(f"/api/remix/library-clips/{clip_id}")
+        self.assertEqual(deleted.status_code, 200)
+        self.assertFalse(os.path.exists(clip_path))
+        with db.db_conn() as connection:
+            self.assertIsNone(connection.execute("SELECT id FROM split_clips WHERE id=?", (clip_id,)).fetchone())
+
     def test_failed_split_prepare_can_be_retried_serially(self):
         project = self.create_project()
         split_id, source = self._ready_split_project(project, "可重试源成片")
@@ -822,6 +871,27 @@ class RemixApiTests(unittest.TestCase):
         with db.db_conn() as connection:
             refs = connection.execute("SELECT COUNT(*) FROM split_clip_refs WHERE split_clip_id=?", (clip["id"],)).fetchone()[0]
         self.assertEqual(refs, 0)
+
+    def test_candidate_segment_can_export_without_replacing_other_segments(self):
+        project = self.create_project()
+        split_id, _ = self._ready_split_project(project)
+        marker = self.client.post(f"/api/remix/split-projects/{split_id}/markers", json={"time_seconds": 1.0})
+        self.assertEqual(marker.status_code, 201)
+
+        with patch("routes.remix_routes.threading.Thread") as thread:
+            exported = self.client.post(
+                f"/api/remix/split-projects/{split_id}/export",
+                json={"start_frame": 24, "end_frame": 96},
+            )
+        self.assertEqual(exported.status_code, 202)
+        self.assertEqual(exported.get_json()["total"], 1)
+        thread.return_value.start.assert_called_once()
+        with db.db_conn() as connection:
+            clips = connection.execute(
+                "SELECT start_frame,end_frame FROM split_clips WHERE split_project_id=?",
+                (split_id,),
+            ).fetchall()
+        self.assertEqual([(row["start_frame"], row["end_frame"]) for row in clips], [(24, 96)])
 
     def test_final_batch_creates_task_zip_and_server_artifact(self):
         project = self.create_project()
