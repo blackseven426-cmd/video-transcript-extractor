@@ -151,10 +151,13 @@ def _make_item(index, slots, clip_groups, tracks):
         if not clips:
             signature_parts.append(f"{slot.get('id')}:-")
             continue
+        use_original = _uses_original(slot)
         shot_rows = [{
             "clip_id": clip.get("id"),
             "clip_name": clip.get("name", "未命名片段"),
             "clip_volume": clip.get("volume", 1.0),
+            # 原声必须跟随当前选中的画面片段，不参与独立随机组合。
+            "original_audio_clip_id": clip.get("id") if use_original else None,
         } for clip in clips]
         signature_parts.append(f"{slot.get('id')}:" + ",".join(row["clip_id"] for row in shot_rows))
         segments.append({
@@ -163,8 +166,8 @@ def _make_item(index, slots, clip_groups, tracks):
             "slot_name": slot.get("name", "未命名结构"),
             "edit_mode": _slot_mode(slot),
             "shot_count": len(shot_rows),
-            "use_original": _uses_original(slot),
-            "sound_mode": "original" if _uses_original(slot) else "main",
+            "use_original": use_original,
+            "sound_mode": "original" if use_original else "main",
             "duration_strategy": slot.get("duration_strategy", "auto"),
             "original_volume": slot.get("original_volume", 1.0),
             "clips": shot_rows,

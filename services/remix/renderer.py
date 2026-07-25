@@ -183,6 +183,14 @@ def _uses_original(segment):
     return segment.get("sound_mode") == "original"
 
 
+def _original_audio_row(shot, visual_row, media):
+    """返回与当前画面镜头绑定的原声音频来源。"""
+    audio_clip_id = shot.get("original_audio_clip_id") or shot.get("clip_id")
+    if audio_clip_id != shot.get("clip_id"):
+        raise ValueError(f"原声绑定与画面不一致：{shot.get('clip_name', '')}")
+    return media.get(audio_clip_id) or visual_row
+
+
 def _audio_layout(item, spec, slot_count):
     if item.get("audio_layout") is not None:
         return item["audio_layout"]
@@ -289,18 +297,24 @@ def render_item(item, spec, media, output_path, kind="preview"):
             info = probe_media(row["stored_path"])
             if not info["has_video"]:
                 raise ValueError(f"文件不是视频：{shot.get('clip_name', '')}")
-            if _uses_original(segment) and not info["has_audio"]:
-                raise ValueError(f"原声结构缺少可用音轨：{shot.get('clip_name', '')}")
+            original_row = None
+            if _uses_original(segment):
+                original_row = _original_audio_row(shot, row, media)
+                if not original_row or not os.path.isfile(original_row["stored_path"]):
+                    raise ValueError(f"原声片段不存在：{shot.get('clip_name', '')}")
+                original_info = probe_media(original_row["stored_path"])
+                if not original_info["has_audio"]:
+                    raise ValueError(f"原声结构缺少可用音轨：{shot.get('clip_name', '')}")
             if not _uses_original(segment) and not track_by_slot.get(slot_index):
                 raise ValueError(f"结构 {slot_index} 使用 BGM，但没有分配音轨")
-            prepared.append((slot_index, segment, shot, row, info))
+            prepared.append((slot_index, segment, shot, row, original_row, info))
 
     with tempfile.TemporaryDirectory(prefix="aihub-remix-") as temp_dir:
         video_segments = []
         audio_segments = []
         track_offsets = {audio_id: 0.0 for audio_id in audio_rows}
         total_duration = 0.0
-        for index, (slot_index, segment, shot, row, info) in enumerate(prepared):
+        for index, (slot_index, segment, shot, row, original_row, info) in enumerate(prepared):
             slot = slots.get(segment.get("slot_id"), {})
             clip = clip_assets.get(shot.get("clip_id"), {})
             duration = max(0.1, info["duration"])
@@ -319,11 +333,11 @@ def render_item(item, spec, media, output_path, kind="preview"):
                 )
                 if audio_row:
                     _make_bgm_original_audio(
-                        audio_row["stored_path"], row["stored_path"], audio_target,
+                        audio_row["stored_path"], original_row["stored_path"], audio_target,
                         track_offsets[audio_id], duration, bgm_volume, original_volume,
                     )
                 else:
-                    _make_original_audio(row["stored_path"], audio_target, duration, original_volume)
+                    _make_original_audio(original_row["stored_path"], audio_target, duration, original_volume)
             else:
                 _make_bgm_audio(audio_row["stored_path"], audio_target, track_offsets[audio_id], duration, bgm_volume)
 

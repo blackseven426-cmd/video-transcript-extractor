@@ -52,7 +52,7 @@
     delete spec.master_volume; delete spec.main_track_volume; delete spec.original_volume; delete spec.bgm_duck_volume; delete spec.global_bgm_id;
     spec.target_count ||= 10; spec.seed ||= 2026; spec.dedupe ??= true;
     spec.slots.forEach(slot => {
-      slot.enabled ??= true; slot.required ??= true; slot.use_original ??= slot.sound_mode === 'original'; slot.duration_strategy ||= 'auto';
+      slot.enabled ??= true; slot.required ??= true; slot.use_original ??= slot.sound_mode ? slot.sound_mode === 'original' : true; slot.duration_strategy ||= 'auto';
       slot.edit_mode ||= Number(slot.pick_count || 1) > 1 ? 'smart' : 'single';
       slot.shot_count = slot.edit_mode === 'smart' ? Math.max(2, Number(slot.shot_count || slot.pick_count || 2)) : 1;
       delete slot.main_volume; slot.original_volume ??= 1; slot.clip_assets ||= [];
@@ -156,6 +156,7 @@
     const project = state.project, spec = project.spec, slots = spec.slots;
     const activeSlot = slots.find(slot => slot.id === state.activeSlotId) || slots[0];
     const capacity = calculateCapacity(spec);
+    const noBgmAllOriginal = !spec.audio_assets.some(audio => audio.enabled !== false) && slots.every(slot => slot.enabled === false || slot.use_original);
     root().innerHTML = `
       <div class="mix-project-bar editor-project-bar">
         <input class="mix-project-title" value="${escapeHtml(project.name)}" onchange="RemixWorkbench.renameProject(this.value)" aria-label="项目名称">
@@ -175,7 +176,7 @@
       </div>
       ${renderPlan()}
       <div class="mix-action-bar editor-action-bar">
-        <div><span>可用唯一组合</span><strong>${capacity.toLocaleString()}</strong><small>${capacity ? '预生成会输出低清成片供筛选' : '请检查镜头数量与 BGM 设置'}</small></div>
+        <div><span>可用唯一组合</span><strong>${capacity.toLocaleString()}</strong><small>${capacity ? (noBgmAllOriginal ? '未导入 BGM，全部结构使用原声，可直接预生成' : '预生成会输出低清成片供筛选') : '请检查镜头数量与 BGM 设置'}</small></div>
         <span class="selection-summary">已选 ${state.selected.size} 条</span>
         <button class="btn-ghost" onclick="RemixWorkbench.save()">保存项目</button>
         <button class="btn-soft" ${capacity && !isRendering() ? '' : 'disabled'} onclick="RemixWorkbench.plan()">预生成低清成片</button>
@@ -224,7 +225,7 @@
       <div class="editor-audio-list">${spec.audio_assets.length ? spec.audio_assets.map(audio => renderAudioItem(audio, globalMode)).join('') : '<label class="audio-upload-empty file-button"><input type="file" multiple accept="audio/*" onchange="RemixWorkbench.uploadAudio(this.files);this.value=\'\'" hidden><span>♫</span><strong>选择本地音轨</strong><small>支持 MP3、WAV、M4A、AAC、FLAC</small></label>'}</div>
       <div class="batch-settings editor-batch-settings"><div class="mix-panel-head"><div><p class="eyebrow">GENERATE SETTINGS</p><h3>预生成设置</h3></div></div>
         <div class="batch-number-grid"><label>预览数量<input type="number" min="1" max="100" value="${spec.target_count}" onchange="RemixWorkbench.updateSpec('target_count',Number(this.value))"></label><label>随机种子<input type="number" value="${spec.seed}" onchange="RemixWorkbench.updateSpec('seed',Number(this.value))"></label></div>
-        <div class="capacity-box"><span>理论组合上限</span><strong>${capacity.toLocaleString()}</strong><small>画面组合 × BGM 候选组合</small></div>
+        <div class="capacity-box"><span>理论组合上限</span><strong>${capacity.toLocaleString()}</strong><small>${spec.audio_assets.some(audio => audio.enabled !== false) ? '画面组合 × BGM 候选组合' : '画面组合（仅结构原声）'}</small></div>
       </div>`;
   }
 
@@ -324,12 +325,12 @@
 
   function addSlot() {
     const slots = state.project.spec.slots;
-    const slot = {id:uid('slot'),name:`结构段 ${slots.length+1}`,enabled:true,required:true,edit_mode:'single',shot_count:1,use_original:false,duration_strategy:'auto',original_volume:1,clip_assets:[]};
+    const slot = {id:uid('slot'),name:`结构段 ${slots.length+1}`,enabled:true,required:true,edit_mode:'single',shot_count:1,use_original:true,duration_strategy:'auto',original_volume:1,clip_assets:[]};
     slots.push(slot); state.activeSlotId = slot.id; clearPlan(); render(); save();
   }
   async function importSlot(file) {
     if (!file) return;
-    try { const raw=JSON.parse(await file.text()); const data=raw.slot||raw; if(!data.name) throw new Error('结构文件缺少 name 字段'); const mode=data.edit_mode==='smart'?'smart':'single'; const slot={id:uid('slot'),name:String(data.name),enabled:true,required:data.required!==false,edit_mode:mode,shot_count:mode==='smart'?Math.max(2,Number(data.shot_count||2)):1,use_original:data.use_original??data.sound_mode==='original',duration_strategy:data.duration_strategy||'auto',original_volume:Number(data.original_volume??1),clip_assets:[]}; state.project.spec.slots.push(slot); state.activeSlotId=slot.id; clearPlan(); render(); await save(); toast('已导入 1 个结构段','success'); } catch(error){toast(`导入失败：${error.message}`,'error');}
+    try { const raw=JSON.parse(await file.text()); const data=raw.slot||raw; if(!data.name) throw new Error('结构文件缺少 name 字段'); const mode=data.edit_mode==='smart'?'smart':'single'; const slot={id:uid('slot'),name:String(data.name),enabled:true,required:data.required!==false,edit_mode:mode,shot_count:mode==='smart'?Math.max(2,Number(data.shot_count||2)):1,use_original:data.use_original??(data.sound_mode ? data.sound_mode==='original' : true),duration_strategy:data.duration_strategy||'auto',original_volume:Number(data.original_volume??1),clip_assets:[]}; state.project.spec.slots.push(slot); state.activeSlotId=slot.id; clearPlan(); render(); await save(); toast('已导入 1 个结构段','success'); } catch(error){toast(`导入失败：${error.message}`,'error');}
   }
   async function removeSlot(id) {
     const slot=state.project.spec.slots.find(item=>item.id===id); if(!slot||!confirm(`删除「${slot.name}」？其中 ${slot.clip_assets.length} 个素材也会从本地磁盘永久删除。`)) return;

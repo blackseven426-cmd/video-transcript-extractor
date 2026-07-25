@@ -76,6 +76,28 @@ class RemixPlannerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "最多只能生成 12"):
             build_plan(sample_spec(), 13, 42)
 
+    def test_all_original_slots_can_plan_without_bgm(self):
+        spec = {
+            "slots": [{
+                "id": "smart", "name": "智能原声结构", "use_original": True,
+                "edit_mode": "smart", "shot_count": 2,
+                "clip_assets": [{"id": "clip-a"}, {"id": "clip-b"}],
+            }],
+            "audio_assets": [],
+        }
+        self.assertEqual(calculate_capacity(spec), 2)
+        item = build_plan(spec, 2, 42)["items"][0]
+        self.assertEqual(item["audio_layout"], [])
+        self.assertTrue(all(shot["original_audio_clip_id"] == shot["clip_id"] for shot in item["segments"][0]["clips"]))
+
+    def test_plan_binds_original_audio_to_visual_clip(self):
+        spec = {
+            "slots": [{"id": "slot", "use_original": True, "clip_assets": [{"id": "clip-a"}]}],
+            "audio_assets": [],
+        }
+        item = build_plan(spec, 1, 42)["items"][0]
+        self.assertEqual(item["segments"][0]["clips"][0]["original_audio_clip_id"], "clip-a")
+
     def test_overlapping_bgm_ranges_are_rejected(self):
         spec = sample_spec()
         spec["audio_assets"][0]["end_slot"] = 2
@@ -1107,6 +1129,29 @@ class RemixRendererTests(unittest.TestCase):
         self.assertTrue(result["has_video"])
         self.assertTrue(result["has_audio"])
         self.assertAlmostEqual(result["duration"], duration, delta=0.2)
+
+    def test_renderer_rejects_original_audio_bound_to_another_visual_clip(self):
+        spec = {
+            "resolution": "720x1280", "fps": 30,
+            "slots": [{"id": "original", "use_original": True, "clip_assets": [{"id": "main-clip"}]}],
+            "audio_assets": [],
+        }
+        item = {
+            "audio_layout": [],
+            "segments": [{
+                "slot_id": "original", "slot_index": 1, "use_original": True,
+                "clips": [{
+                    "clip_id": "main-clip", "clip_name": "画面镜头",
+                    "original_audio_clip_id": "original-clip",
+                }],
+            }],
+        }
+        media = {
+            "main-clip": {"stored_path": self.video_main},
+            "original-clip": {"stored_path": self.video_original},
+        }
+        with self.assertRaisesRegex(ValueError, "原声绑定与画面不一致"):
+            render_item(item, spec, media, self.output, kind="preview")
 
     def test_preview_renders_project_image_watermark(self):
         spec = {
