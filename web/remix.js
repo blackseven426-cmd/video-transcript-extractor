@@ -56,7 +56,7 @@
       slot.edit_mode ||= Number(slot.pick_count || 1) > 1 ? 'smart' : 'single';
       slot.shot_count = slot.edit_mode === 'smart' ? Math.max(2, Number(slot.shot_count || slot.pick_count || 2)) : 1;
       delete slot.main_volume; slot.original_volume ??= 1; slot.clip_assets ||= [];
-      slot.clip_assets.forEach(clip => { clip.enabled ??= true; clip.volume ??= 1; clip.weight ??= 1; });
+      slot.clip_assets.forEach(clip => { clip.enabled ??= true; clip.use_bgm ??= true; clip.volume ??= 1; clip.weight ??= 1; });
     });
     const slotCount = Math.max(1, spec.slots.length);
     const needsMigration = spec.audio_assets.length && spec.audio_assets.every(audio => audio.start_slot == null && audio.end_slot == null);
@@ -201,14 +201,14 @@
         <label>结构类型<select onchange="RemixWorkbench.updateSlot('required',this.value==='required')"><option value="required" ${slot.required !== false ? 'selected' : ''}>必选</option><option value="optional" ${slot.required === false ? 'selected' : ''}>可选</option></select></label>
         ${volumeField('本段原声', slot.original_volume, `RemixWorkbench.updateSlot('original_volume',Number(this.value)/100)`)}
       </div>
-      <div class="compact-clip-grid">${visible.length ? visible.map(renderClipCard).join('') : renderClipEmpty(slot.clip_assets.length > 0)}</div>`;
+      <div class="compact-clip-grid">${visible.length ? visible.map(clip => renderClipCard(clip, slot.use_original)).join('') : renderClipEmpty(slot.clip_assets.length > 0)}</div>`;
   }
 
-  function renderClipCard(clip) {
+  function renderClipCard(clip, usesOriginal) {
     return `<article class="compact-clip-card ${clip.enabled === false ? 'disabled' : ''}">
       <div class="compact-clip-preview"><video src="${clip.url}" muted preload="metadata" onmouseenter="this.play()" onmouseleave="this.pause();this.currentTime=0"></video><span>${formatDuration(clip.duration)}</span><button onclick="RemixWorkbench.deleteAsset('clip','${clip.id}','${encodeURIComponent(clip.name)}')" title="从项目和本地磁盘删除">×</button></div>
       <div class="compact-clip-meta"><strong title="${escapeHtml(clip.name)}">${escapeHtml(clip.name)}</strong><small>${clip.width ? `${clip.width}×${clip.height}` : '尺寸待检测'} · ${clip.has_audio == null ? '音轨待检测' : clip.has_audio ? '有原声' : '无原声'}</small></div>
-      <div class="asset-control-row"><label title="素材音量"><span>音量</span><input type="range" min="0" max="200" value="${Math.round((clip.volume ?? 1) * 100)}" onchange="RemixWorkbench.updateAsset('clip','${clip.id}','volume',Number(this.value)/100)"><b>${Math.round((clip.volume ?? 1) * 100)}%</b></label><label class="tiny-switch"><input type="checkbox" ${clip.enabled !== false ? 'checked' : ''} onchange="RemixWorkbench.updateAsset('clip','${clip.id}','enabled',this.checked)"><i></i></label></div>
+      <div class="asset-control-row"><label title="素材音量"><span>音量</span><input type="range" min="0" max="200" value="${Math.round((clip.volume ?? 1) * 100)}" onchange="RemixWorkbench.updateAsset('clip','${clip.id}','volume',Number(this.value)/100)"><b>${Math.round((clip.volume ?? 1) * 100)}%</b></label>${usesOriginal ? `<label class="tiny-switch" title="该素材是否叠加 BGM"><input type="checkbox" ${clip.use_bgm !== false ? 'checked' : ''} onchange="RemixWorkbench.updateAsset('clip','${clip.id}','use_bgm',this.checked)"><i></i><span>BGM</span></label>` : ''}<label class="tiny-switch" title="启用素材"><input type="checkbox" ${clip.enabled !== false ? 'checked' : ''} onchange="RemixWorkbench.updateAsset('clip','${clip.id}','enabled',this.checked)"><i></i></label></div>
     </article>`;
   }
 

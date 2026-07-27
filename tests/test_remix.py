@@ -98,6 +98,18 @@ class RemixPlannerTests(unittest.TestCase):
         item = build_plan(spec, 1, 42)["items"][0]
         self.assertEqual(item["segments"][0]["clips"][0]["original_audio_clip_id"], "clip-a")
 
+    def test_original_clip_can_opt_out_of_bgm(self):
+        spec = {
+            "audio_type": "bgm_global",
+            "slots": [{
+                "id": "slot", "use_original": True,
+                "clip_assets": [{"id": "clip-a", "use_bgm": False}],
+            }],
+            "audio_assets": [{"id": "bgm-a"}],
+        }
+        shot = build_plan(spec, 1, 42)["items"][0]["segments"][0]["clips"][0]
+        self.assertFalse(shot["use_bgm"])
+
     def test_overlapping_bgm_ranges_are_rejected(self):
         spec = sample_spec()
         spec["audio_assets"][0]["end_slot"] = 2
@@ -1211,6 +1223,29 @@ class RemixRendererTests(unittest.TestCase):
         self.assertEqual(item["audio_layout"][0]["start_slot"], 1)
         self.assertEqual(item["audio_layout"][0]["end_slot"], 2)
         self.assertTrue(result["has_video"])
+        self.assertTrue(result["has_audio"])
+        self.assertAlmostEqual(result["duration"], duration, delta=0.2)
+
+    def test_original_clip_can_render_without_bgm(self):
+        spec = {
+            "resolution": "720x1280", "fps": 30, "audio_type": "bgm_global",
+            "slots": [{
+                "id": "original", "use_original": True,
+                "clip_assets": [{"id": "original-clip", "use_bgm": False}],
+            }],
+            "audio_assets": [{"id": "bgm-one", "volume": 0.8}],
+        }
+        item = build_plan(spec, 1, 42)["items"][0]
+        media = {
+            "original-clip": {"stored_path": self.video_original},
+            "bgm-one": {"stored_path": self.audio},
+        }
+
+        with patch("services.remix.renderer._make_bgm_original_audio", wraps=remix_renderer._make_bgm_original_audio) as mix:
+            duration = render_item(item, spec, media, self.output, kind="preview")
+
+        mix.assert_not_called()
+        result = probe_media(self.output)
         self.assertTrue(result["has_audio"])
         self.assertAlmostEqual(result["duration"], duration, delta=0.2)
 

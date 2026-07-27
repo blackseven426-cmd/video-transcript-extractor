@@ -183,6 +183,11 @@ def _uses_original(segment):
     return segment.get("sound_mode") == "original"
 
 
+def _uses_bgm(segment, shot):
+    """BGM 可在原声结构中按素材关闭；非原声结构始终使用 BGM。"""
+    return not _uses_original(segment) or bool(shot.get("use_bgm", True))
+
+
 def _original_audio_row(shot, visual_row, media):
     """返回与当前画面镜头绑定的原声音频来源。"""
     audio_clip_id = shot.get("original_audio_clip_id") or shot.get("clip_id")
@@ -305,7 +310,7 @@ def render_item(item, spec, media, output_path, kind="preview"):
                 original_info = probe_media(original_row["stored_path"])
                 if not original_info["has_audio"]:
                     raise ValueError(f"原声结构缺少可用音轨：{shot.get('clip_name', '')}")
-            if not _uses_original(segment) and not track_by_slot.get(slot_index):
+            if _uses_bgm(segment, shot) and not track_by_slot.get(slot_index):
                 raise ValueError(f"结构 {slot_index} 使用 BGM，但没有分配音轨")
             prepared.append((slot_index, segment, shot, row, original_row, info))
 
@@ -331,7 +336,7 @@ def render_item(item, spec, media, output_path, kind="preview"):
                     _volume(slot.get("original_volume", segment.get("original_volume")), 1.0)
                     * _volume(clip.get("volume", shot.get("clip_volume")), 1.0)
                 )
-                if audio_row:
+                if _uses_bgm(segment, shot) and audio_row:
                     _make_bgm_original_audio(
                         audio_row["stored_path"], original_row["stored_path"], audio_target,
                         track_offsets[audio_id], duration, bgm_volume, original_volume,

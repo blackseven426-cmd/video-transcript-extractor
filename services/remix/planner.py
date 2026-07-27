@@ -156,6 +156,8 @@ def _make_item(index, slots, clip_groups, tracks):
             "clip_id": clip.get("id"),
             "clip_name": clip.get("name", "未命名片段"),
             "clip_volume": clip.get("volume", 1.0),
+            # 原声结构允许单条素材不混入 BGM；非原声结构仍必须使用 BGM。
+            "use_bgm": bool(clip.get("use_bgm", True)) if use_original else True,
             # 原声必须跟随当前选中的画面片段，不参与独立随机组合。
             "original_audio_clip_id": clip.get("id") if use_original else None,
         } for clip in clips]
