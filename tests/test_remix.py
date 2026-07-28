@@ -774,6 +774,30 @@ class RemixApiTests(unittest.TestCase):
         self.assertEqual(cached_frame_response.status_code, 200)
         cached_frame_response.close()
 
+    def test_frame_strip_fast_seeks_and_only_caches_missing_frames(self):
+        with tempfile.TemporaryDirectory() as workspace:
+            commands = []
+
+            def fake_run(command, timeout=1800):
+                commands.append(command)
+                self.assertLess(command.index("-ss"), command.index("-i"))
+                start = int(command[command.index("-start_number") + 1])
+                count = int(command[command.index("-frames:v") + 1])
+                for frame_number in range(start, start + count):
+                    with open(command[-1] % frame_number, "wb") as handle:
+                        handle.write(b"frame")
+
+            with patch("services.remix.splitter._run", side_effect=fake_run):
+                first = generate_frame_strip("source.mp4", 10, 24, 6, workspace, radius=2)
+                moved = generate_frame_strip("source.mp4", 10, 24, 7, workspace, radius=2)
+
+        self.assertEqual([frame["frame_number"] for frame in first], [4, 5, 6, 7, 8])
+        self.assertEqual([frame["frame_number"] for frame in moved], [5, 6, 7, 8, 9])
+        self.assertEqual(len(commands), 2)
+        self.assertEqual(commands[0][commands[0].index("-frames:v") + 1], "5")
+        self.assertEqual(commands[1][commands[1].index("-frames:v") + 1], "1")
+        self.assertEqual(commands[1][commands[1].index("-start_number") + 1], "9")
+
     def test_batch_split_prepare_generates_jpeg_timelines_for_every_source(self):
         project = self.create_project()
         jobs = []

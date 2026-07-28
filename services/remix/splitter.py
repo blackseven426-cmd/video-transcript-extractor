@@ -135,13 +135,26 @@ def generate_frame_strip(source_path, duration, fps, center_frame, output_dir, r
     targets = [os.path.join(output_dir, f"{frame_number:09d}.png") for frame_number in frame_numbers]
     if not all(os.path.isfile(path) for path in targets):
         with _FRAME_CACHE_LOCK:
-            if not all(os.path.isfile(path) for path in targets):
-                _run([
-                    "ffmpeg", "-y", "-i", source_path, "-ss", f"{start_frame / fps:.6f}",
-                    "-map", "0:v:0", "-frames:v", str(len(frame_numbers)),
-                    "-vf", "scale=160:-2", "-c:v", "png", "-threads", "1",
-                    "-start_number", str(start_frame), os.path.join(output_dir, "%09d.png"),
-                ], timeout=300)
+            missing = [frame_number for frame_number, path in zip(frame_numbers, targets) if not os.path.isfile(path)]
+            range_start = None
+            for frame_number in [*missing, None]:
+                if range_start is None:
+                    range_start = frame_number
+                    range_end = frame_number
+                    continue
+                if frame_number is not None and frame_number == range_end + 1:
+                    range_end = frame_number
+                    continue
+                if range_start is not None:
+                    frame_count = range_end - range_start + 1
+                    _run([
+                        "ffmpeg", "-y", "-ss", f"{range_start / fps:.6f}", "-i", source_path,
+                        "-map", "0:v:0", "-frames:v", str(frame_count),
+                        "-vf", "scale=160:-2", "-c:v", "png", "-threads", "1",
+                        "-start_number", str(range_start), os.path.join(output_dir, "%09d.png"),
+                    ], timeout=300)
+                range_start = frame_number
+                range_end = frame_number
     return [{"frame_number": frame_number, "time_seconds": round(frame_number / fps, 6), "path": path}
             for frame_number, path in zip(frame_numbers, targets)]
 
