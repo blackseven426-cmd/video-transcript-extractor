@@ -53,4 +53,10 @@ if ($HostName -eq "0.0.0.0") {
 Write-Host "Stop server: press Ctrl+C or close this window." -ForegroundColor Yellow
 Write-Host "============================================" -ForegroundColor Cyan
 
-python app.py
+$PythonExe = Join-Path $AppDir ".venv\Scripts\python.exe"
+if (-not (Test-Path $PythonExe)) {
+    Write-Host "未找到 .venv。请先运行：python -m venv .venv；然后运行 .\.venv\Scripts\python.exe -m pip install -r requirements.txt" -ForegroundColor Red
+    exit 1
+}
+
+& $PythonExe app.py

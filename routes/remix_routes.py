@@ -1688,6 +1688,7 @@ def remix_start_render(project_id, plan_id):
     kind = data.get("kind", "preview")
     if kind not in {"preview", "final"}:
         return jsonify({"error": "无效的渲染类型"}), 400
+    export_name = str(data.get("export_name") or project["name"]).strip()[:60] or project["name"]
     all_items = json.loads(plan["items_json"] or "[]")
     signatures = data.get("signatures") or [item.get("signature") for item in all_items]
     signatures = list(dict.fromkeys(str(item) for item in signatures if item))
@@ -1722,7 +1723,7 @@ def remix_start_render(project_id, plan_id):
                     batch_id,
                     session["user"],
                     "remix_final",
-                    f"混剪成片｜{project['name']}｜{len(selected)}条",
+                    f"混剪成片｜{export_name}｜{len(selected)}条",
                     "混剪工作台",
                     "queued",
                     now,
@@ -1748,7 +1749,7 @@ def remix_start_render(project_id, plan_id):
     spec = json.loads(project["spec_json"])
     threading.Thread(
         target=run_render_batch,
-        args=(batch_id, spec, output_jobs, media, output_dir, kind),
+        args=(batch_id, spec, output_jobs, media, output_dir, kind, export_name),
         daemon=True,
     ).start()
     with db_conn() as conn:

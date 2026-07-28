@@ -1194,7 +1194,6 @@ input:focus,select:focus,textarea:focus { box-shadow:0 0 0 3px rgba(255,122,47,.
 .asset-control-row { padding:3px 6px 6px; display:flex; align-items:center; gap:5px; }
 .asset-control-row > label:first-child { min-width:0; flex:1; display:grid; grid-template-columns:auto 1fr; align-items:center; gap:3px; }
 .asset-control-row span,.asset-control-row b { color:var(--text-3); font-size:7px; font-weight:500; }
-.asset-control-row b { grid-column:1/-1; justify-self:end; margin-top:-2px; }
 .asset-control-row input[type=range] { min-width:0; height:3px; padding:0; accent-color:var(--primary); }
 .compact-upload { min-height:240px; }
 
@@ -1215,17 +1214,19 @@ input:focus,select:focus,textarea:focus { box-shadow:0 0 0 3px rgba(255,122,47,.
 .audio-range-row > span { padding-bottom:6px; color:var(--text-3); font-size:7px; }
 .audio-range-row label { display:flex; flex-direction:column; gap:3px; color:var(--text-3); font-size:7px; }
 .audio-range-row select { width:100%; min-width:0; padding:5px 4px; font-size:7px; }
-.audio-volume-row { margin-top:6px; display:grid; grid-template-columns:auto 1fr 28px; align-items:center; gap:5px; color:var(--text-3); font-size:7px; }
+.audio-volume-row { margin-top:6px; display:grid; grid-template-columns:auto 1fr; align-items:center; gap:5px; color:var(--text-3); font-size:7px; }
 .audio-volume-row input { min-width:0; height:3px; padding:0; accent-color:var(--primary); }
-.audio-volume-row b { font-size:7px; text-align:right; }
+.volume-control { min-width:0; display:grid; grid-template-columns:minmax(0,1fr) 32px auto; align-items:center; gap:4px; }
+.volume-control input[type=range] { width:100%; }
+.volume-control input[type=number] { width:32px; min-width:32px; height:20px; padding:2px; text-align:center; font-size:8px; }
+.volume-control small { color:var(--text-3); font-size:8px; }
+.audio-warning { margin:0 0 8px; padding:7px 8px; color:#9A5D16; background:#FFF5E8; border-radius:7px; font-size:8px; line-height:1.5; }
 .delete-media { flex-shrink:0; }
 .editor-batch-settings { margin-top:12px; padding-top:11px; }
 .batch-number-grid { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
 .volume-field { margin:7px 0; }
 .volume-field > span { color:var(--text-2); font-size:8px; }
-.volume-field > div { display:grid; grid-template-columns:1fr 34px; align-items:center; gap:6px; margin-top:4px; }
-.volume-field input { width:100%; min-width:0; height:3px; padding:0; accent-color:var(--primary); }
-.volume-field b { color:var(--text-3); font-size:8px; text-align:right; }
+.volume-field > .volume-control { margin-top:4px; }
 .editor-divider { height:1px; margin:10px 0; background:var(--border); }
 .preview-plan-panel { margin-top:10px; }
 .preview-plan-head { align-items:flex-end; }

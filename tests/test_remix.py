@@ -90,6 +90,15 @@ class RemixPlannerTests(unittest.TestCase):
         self.assertEqual(item["audio_layout"], [])
         self.assertTrue(all(shot["original_audio_clip_id"] == shot["clip_id"] for shot in item["segments"][0]["clips"]))
 
+    def test_non_original_slot_can_plan_without_bgm(self):
+        spec = {
+            "slots": [{"id": "silent", "name": "无 BGM 结构", "use_original": False, "clip_assets": [{"id": "clip-a"}]}],
+            "audio_assets": [],
+        }
+        self.assertEqual(calculate_capacity(spec), 1)
+        item = build_plan(spec, 1, 42)["items"][0]
+        self.assertEqual(item["audio_layout"], [])
+
     def test_plan_binds_original_audio_to_visual_clip(self):
         spec = {
             "slots": [{"id": "slot", "use_original": True, "clip_assets": [{"id": "clip-a"}]}],
@@ -936,10 +945,11 @@ class RemixApiTests(unittest.TestCase):
         with patch("routes.remix_routes.threading.Thread") as thread:
             response = self.client.post(
                 f"/api/remix/projects/{project['id']}/plans/{plan['plan_id']}/render",
-                json={"kind": "final", "signatures": signatures},
+                json={"kind": "final", "signatures": signatures, "export_name": "夏日测试"},
             )
         self.assertEqual(response.status_code, 202)
         thread.return_value.start.assert_called_once()
+        self.assertEqual(thread.call_args.kwargs["args"][-1], "夏日测试")
         batch = response.get_json()["batch"]
 
         with db.db_conn() as connection:
@@ -965,7 +975,7 @@ class RemixApiTests(unittest.TestCase):
             return 1.25
 
         with patch("services.remix.renderer.render_item", side_effect=fake_render):
-            run_render_batch(batch["id"], spec, output_jobs, {}, task["job_dir"], "final")
+            run_render_batch(batch["id"], spec, output_jobs, {}, task["job_dir"], "final", export_name="夏日测试")
 
         with db.db_conn() as connection:
             task = connection.execute("SELECT * FROM tasks WHERE id=?", (batch["id"],)).fetchone()
@@ -976,6 +986,7 @@ class RemixApiTests(unittest.TestCase):
         self.assertEqual(task["status"], "done")
         self.assertEqual(task["done"], 2)
         self.assertTrue(os.path.isfile(task["out_path"]))
+        self.assertTrue(os.path.basename(task["out_path"]).startswith("夏日测试_高清成片_"))
         with zipfile.ZipFile(task["out_path"]) as archive:
             self.assertEqual(sorted(archive.namelist()), sorted(os.path.basename(path) for path in mp4_paths))
 
@@ -1245,6 +1256,18 @@ class RemixRendererTests(unittest.TestCase):
             duration = render_item(item, spec, media, self.output, kind="preview")
 
         mix.assert_not_called()
+        result = probe_media(self.output)
+        self.assertTrue(result["has_audio"])
+        self.assertAlmostEqual(result["duration"], duration, delta=0.2)
+
+    def test_non_original_clip_without_bgm_renders_silence(self):
+        spec = {
+            "resolution": "720x1280", "fps": 30,
+            "slots": [{"id": "silent", "use_original": False, "clip_assets": [{"id": "main-clip"}]}],
+            "audio_assets": [],
+        }
+        item = build_plan(spec, 1, 42)["items"][0]
+        duration = render_item(item, spec, {"main-clip": {"stored_path": self.video_main}}, self.output, kind="preview")
         result = probe_media(self.output)
         self.assertTrue(result["has_audio"])
         self.assertAlmostEqual(result["duration"], duration, delta=0.2)

@@ -25,13 +25,18 @@ def _now():
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
-def _archive_name(project_name, count):
-    safe_name = re.sub(r'[\\/:*?"<>|]', "_", str(project_name or "混剪项目")).strip()
+def _safe_output_name(name, fallback="混剪项目"):
+    safe_name = re.sub(r'[\\/:*?"<>|]', "_", str(name or fallback)).strip()
     safe_name = safe_name[:60] or "混剪项目"
+    return safe_name
+
+
+def _archive_name(project_name, count):
+    safe_name = _safe_output_name(project_name)
     return f"{safe_name}_高清成片_{time.strftime('%Y%m%d_%H%M')}_{count}条.zip"
 
 
-def _build_final_archive(batch_id, output_dir):
+def _build_final_archive(batch_id, output_dir, export_name=None):
     with db_conn() as connection:
         batch = connection.execute(
             "SELECT b.project_id,p.name AS project_name FROM mix_render_batches b "
@@ -48,7 +53,7 @@ def _build_final_archive(batch_id, output_dir):
         raise RuntimeError("没有可打包的高清成片")
     archive_path = os.path.join(
         output_dir,
-        _archive_name(batch["project_name"] if batch else "混剪项目", len(paths)),
+        _archive_name(export_name or (batch["project_name"] if batch else "混剪项目"), len(paths)),
     )
     temp_path = archive_path + ".tmp"
     try:
@@ -138,6 +143,13 @@ def _make_original_audio(source, target, duration, volume):
         "ffmpeg", "-y", "-stream_loop", "-1", "-i", source,
         "-t", f"{duration:.3f}", "-vn", "-af", _fade_filter(duration, volume),
         "-ar", "48000", "-ac", "2", "-c:a", "pcm_s16le", target,
+    ])
+
+
+def _make_silent_audio(target, duration):
+    _run([
+        "ffmpeg", "-y", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+        "-t", f"{duration:.3f}", "-c:a", "pcm_s16le", target,
     ])
 
 
@@ -310,8 +322,6 @@ def render_item(item, spec, media, output_path, kind="preview"):
                 original_info = probe_media(original_row["stored_path"])
                 if not original_info["has_audio"]:
                     raise ValueError(f"原声结构缺少可用音轨：{shot.get('clip_name', '')}")
-            if _uses_bgm(segment, shot) and not track_by_slot.get(slot_index):
-                raise ValueError(f"结构 {slot_index} 使用 BGM，但没有分配音轨")
             prepared.append((slot_index, segment, shot, row, original_row, info))
 
     with tempfile.TemporaryDirectory(prefix="aihub-remix-") as temp_dir:
@@ -343,8 +353,10 @@ def render_item(item, spec, media, output_path, kind="preview"):
                     )
                 else:
                     _make_original_audio(original_row["stored_path"], audio_target, duration, original_volume)
-            else:
+            elif audio_row:
                 _make_bgm_audio(audio_row["stored_path"], audio_target, track_offsets[audio_id], duration, bgm_volume)
+            else:
+                _make_silent_audio(audio_target, duration)
 
             if audio_id:
                 track_offsets[audio_id] += duration
@@ -386,7 +398,7 @@ def _render_worker_count(kind, job_count):
     return max(1, min(job_count, limit))
 
 
-def run_render_batch(batch_id, spec, output_jobs, media, output_dir, kind):
+def run_render_batch(batch_id, spec, output_jobs, media, output_dir, kind, export_name=None):
     with db_conn() as connection:
         connection.execute(
             "UPDATE mix_render_batches SET status='running',updated_at=? WHERE id=?",
@@ -402,7 +414,8 @@ def run_render_batch(batch_id, spec, output_jobs, media, output_dir, kind):
     def render_one(index, job):
         output_id = job["output_id"]
         item = job["item"]
-        extension_name = f"{kind}_{item.get('index', index):03d}_{output_id[:8]}.mp4"
+        prefix = _safe_output_name(export_name) if kind == "final" and export_name else kind
+        extension_name = f"{prefix}_{item.get('index', index):03d}_{output_id[:8]}.mp4"
         output_path = os.path.join(output_dir, extension_name)
         try:
             with db_conn() as connection:
@@ -461,7 +474,7 @@ def run_render_batch(batch_id, spec, output_jobs, media, output_dir, kind):
                 (_now(), batch_id),
             )
         try:
-            archive_path = _build_final_archive(batch_id, output_dir)
+            archive_path = _build_final_archive(batch_id, output_dir, export_name=export_name)
         except Exception as exc:
             status = "error"
             error = f"成片已生成，但打包失败：{exc}"

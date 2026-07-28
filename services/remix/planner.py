@@ -99,8 +99,6 @@ def validate_spec(spec):
                 for group in assigned
             )
             raise ValueError(f"结构 {index + 1} 的 BGM 候选组区间重叠：{ranges}")
-        if not _uses_original(slots[index]) and not assigned:
-            raise ValueError(f"结构 {index + 1} 使用 BGM，但没有分配音轨")
     return slots, groups
 
 
