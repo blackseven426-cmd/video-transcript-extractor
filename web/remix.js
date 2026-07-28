@@ -1,6 +1,10 @@
 (function () {
+  const query = new URLSearchParams(location.search);
+  const pathProjectId = location.pathname.startsWith('/remix/projects/')
+    ? location.pathname.split('/').filter(Boolean).pop()
+    : '';
   const state = {
-    projectId: new URLSearchParams(location.search).get('project_id') || location.pathname.split('/').filter(Boolean).pop(),
+    projectId: query.get('project_id') || pathProjectId,
     project: null,
     activeSlotId: null,
     plan: null,
@@ -85,6 +89,10 @@
   }
 
   async function open() {
+    if (!state.projectId) {
+      root().innerHTML = '<div class="empty-state error">项目链接无效，请从项目列表重新打开。<br><a href="/#mix">返回项目列表</a></div>';
+      return;
+    }
     try {
       const [data, latest] = await Promise.all([
         api(`/api/remix/projects/${state.projectId}`),
