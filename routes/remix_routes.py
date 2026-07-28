@@ -113,6 +113,9 @@ def _serialize_split_project(row):
         {"time": item.get("time", 0), "url": f"/api/remix/split-projects/{data['id']}/thumbnails/{index}"}
         for index, item in enumerate(thumbnails)
     ]
+    data["continuous_frame_count"] = max(1, int(round(float(data.get("duration") or 0) * max(1.0, float(data.get("fps") or 30)))))
+    workspace = _split_project_dir(data["user"], data["mix_project_id"], data["id"])
+    data["continuous_frames_ready"] = os.path.isfile(os.path.join(workspace, "continuous_frames", "000000000.jpg"))
     data["markers"] = markers
     data["clips"] = [{
         **clip,
@@ -278,7 +281,8 @@ def _create_split_projects(files, source_project_id=None, asset_project_id=None)
         created_item["task_id"] = task_id
         created.append(created_item)
         jobs.append({"split_project_id": split_project_id, "task_id": task_id, "proxy_path": proxy_path,
-                     "thumbnails_dir": os.path.join(workspace, "thumbnails")})
+                     "thumbnails_dir": os.path.join(workspace, "thumbnails"),
+                     "continuous_frames_dir": os.path.join(workspace, "continuous_frames")})
     threading.Thread(target=prepare_split_batch, args=(jobs,), daemon=True).start()
     return created
 
@@ -936,6 +940,8 @@ def _remove_source_project(split_project):
             os.remove(path)
     thumbnail_dir = os.path.join(_split_project_dir(session["user"], split_project["mix_project_id"], split_project_id), "thumbnails")
     shutil.rmtree(thumbnail_dir, ignore_errors=True)
+    continuous_frames_dir = os.path.join(_split_project_dir(session["user"], split_project["mix_project_id"], split_project_id), "continuous_frames")
+    shutil.rmtree(continuous_frames_dir, ignore_errors=True)
     if not retained:
         shutil.rmtree(_split_project_dir(session["user"], split_project["mix_project_id"], split_project_id), ignore_errors=True)
     return {"retained_clips": len(retained), "removed_clips": len(disposable)}
@@ -977,8 +983,8 @@ def remix_retry_split_prepare(split_project_id):
     split_project = _split_project_row(split_project_id)
     if not split_project:
         return jsonify({"error": "拆分项目不存在或无权访问"}), 404
-    if split_project["status"] != "error":
-        return jsonify({"error": "仅预处理失败的源成片可以重试"}), 409
+    if split_project["status"] not in {"error", "ready"}:
+        return jsonify({"error": "当前源成片暂时不能重新预处理"}), 409
     with db_conn() as conn:
         running = conn.execute(
             "SELECT id FROM tasks WHERE user=? AND type='split_prepare' AND input_path=? AND status IN ('queued','running')",
@@ -1001,7 +1007,8 @@ def remix_retry_split_prepare(split_project_id):
         )
     threading.Thread(
         target=prepare_split_batch,
-        args=([{"split_project_id": split_project_id, "task_id": task_id, "proxy_path": proxy_path, "thumbnails_dir": thumbnails_dir}],),
+        args=([{"split_project_id": split_project_id, "task_id": task_id, "proxy_path": proxy_path, "thumbnails_dir": thumbnails_dir,
+                "continuous_frames_dir": os.path.join(workspace, "continuous_frames")}],),
         daemon=True,
     ).start()
     return jsonify({"task_id": task_id, "split_project": _serialize_split_project(_split_project_row(split_project_id))}), 202
@@ -1028,6 +1035,21 @@ def remix_split_thumbnail(split_project_id, index):
     if not os.path.isfile(path):
         return jsonify({"error": "缩略图不存在"}), 404
     return send_file(path, conditional=True)
+
+
+@remix_bp.route("/api/remix/split-projects/<split_project_id>/continuous-frames/<int:frame_number>")
+def remix_split_continuous_frame(split_project_id, frame_number):
+    split_project = _split_project_row(split_project_id)
+    if not split_project:
+        return jsonify({"error": "拆分项目不存在或无权访问"}), 404
+    total_frames = max(1, int(round(float(split_project.get("duration") or 0) * max(1.0, float(split_project.get("fps") or 30)))))
+    if frame_number < 0 or frame_number >= total_frames:
+        return jsonify({"error": "连续帧不存在"}), 404
+    workspace = _split_project_dir(session["user"], split_project["mix_project_id"], split_project_id)
+    path = os.path.join(workspace, "continuous_frames", f"{frame_number:09d}.jpg")
+    if not os.path.isfile(path):
+        return jsonify({"error": "连续帧尚未准备完成，请重试预处理"}), 409
+    return send_file(path, mimetype="image/jpeg", conditional=True)
 
 
 @remix_bp.route("/api/remix/split-projects/<split_project_id>/markers", methods=["POST"])

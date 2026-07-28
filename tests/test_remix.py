@@ -736,7 +736,15 @@ class RemixApiTests(unittest.TestCase):
         thumbnails = json.loads(split_project["thumbnails_json"])
         self.assertGreaterEqual(len(thumbnails), 10)
         self.assertTrue(all(item["path"].endswith(".jpg") and os.path.isfile(item["path"]) for item in thumbnails))
+        continuous_frames = sorted(os.listdir(os.path.join(workspace, "continuous_frames")))
+        self.assertEqual(len(continuous_frames), 12)
+        self.assertTrue(all(name.endswith(".jpg") for name in continuous_frames))
         self.assertEqual(task["status"], "done")
+
+        continuous_response = self.client.get(f"/api/remix/split-projects/{split_id}/continuous-frames/6")
+        self.assertEqual(continuous_response.status_code, 200)
+        self.assertEqual(continuous_response.mimetype, "image/jpeg")
+        continuous_response.close()
 
         clip_id = "clip-" + uuid.uuid4().hex
         export_task_id = "export-" + uuid.uuid4().hex

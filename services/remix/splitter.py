@@ -79,8 +79,23 @@ def _build_timeline_thumbnails(source_path, duration, thumbnails_dir):
     return thumbnails
 
 
-def prepare_split_project(split_project_id, task_id, proxy_path, thumbnails_dir):
-    """生成可快速浏览的代理视频和高密度 JPEG 时间轴缩略图。"""
+def _build_continuous_frames(source_path, duration, fps, frames_dir):
+    """生成低分辨率逐帧图，供连续帧拆分轨道直接展示。"""
+    os.makedirs(frames_dir, exist_ok=True)
+    frame_count = max(1, int(round(float(duration or 0) * max(1.0, float(fps or 30)))))
+    if os.path.isfile(os.path.join(frames_dir, "000000000.jpg")):
+        return frame_count
+    _run([
+        "ffmpeg", "-y", "-i", source_path, "-map", "0:v:0",
+        "-vf", f"fps={float(fps):.9f},scale=80:-2", "-frames:v", str(frame_count),
+        "-c:v", "mjpeg", "-q:v", "7", "-threads", "1", "-start_number", "0",
+        os.path.join(frames_dir, "%09d.jpg"),
+    ], timeout=1800)
+    return frame_count
+
+
+def prepare_split_project(split_project_id, task_id, proxy_path, thumbnails_dir, continuous_frames_dir=None):
+    """生成代理视频、总览图和可直接操作的低分辨率连续帧。"""
     _mark_task(task_id, status="running", done=0)
     try:
         with db_conn() as conn:
@@ -89,12 +104,15 @@ def prepare_split_project(split_project_id, task_id, proxy_path, thumbnails_dir)
             raise RuntimeError("拆分项目不存在")
         os.makedirs(os.path.dirname(proxy_path), exist_ok=True)
         duration = max(0.01, float(project["duration"] or 0))
-        # 代理视频主要受编码器限制；总览缩略图主要受 CPU / 磁盘限制，可并行处理。
-        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="remix-split-prepare") as executor:
+        continuous_frames_dir = continuous_frames_dir or os.path.join(os.path.dirname(proxy_path), "continuous_frames")
+        # 代理视频主要受编码器限制；两种时间轴图均使用低分辨率 JPEG，避免占用显存。
+        with ThreadPoolExecutor(max_workers=3, thread_name_prefix="remix-split-prepare") as executor:
             proxy_future = executor.submit(_build_proxy, project["source_path"], proxy_path)
             thumbnail_future = executor.submit(_build_timeline_thumbnails, project["source_path"], duration, thumbnails_dir)
+            continuous_future = executor.submit(_build_continuous_frames, project["source_path"], duration, project["fps"], continuous_frames_dir)
             proxy_future.result()
             thumbnails = thumbnail_future.result()
+            continuous_future.result()
         with db_conn() as conn:
             conn.execute(
                 "UPDATE split_projects SET status='ready',proxy_path=?,thumbnails_json=?,error=NULL,updated_at=? WHERE id=?",
@@ -117,7 +135,7 @@ def prepare_split_batch(jobs):
         with ThreadPoolExecutor(max_workers=max(1, worker_count), thread_name_prefix="remix-split") as executor:
             futures = [executor.submit(
                 prepare_split_project,
-                job["split_project_id"], job["task_id"], job["proxy_path"], job["thumbnails_dir"],
+                job["split_project_id"], job["task_id"], job["proxy_path"], job["thumbnails_dir"], job.get("continuous_frames_dir"),
             ) for job in jobs]
             for future in as_completed(futures):
                 future.result()
