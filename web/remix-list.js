@@ -54,6 +54,40 @@
 
   function search(value) { state.query = value; render(); const input = document.querySelector('.project-search input'); input?.focus(); }
 
+  const remixTaskTypes = new Set(['remix_final', 'split_prepare', 'split_export']);
+  const taskTypeLabel = type => ({remix_final: '高清成片', split_prepare: '画面拆分预处理', split_export: '画面拆分导出'})[type] || type;
+  const taskStatusLabel = status => ({queued: '排队中', running: '处理中', packing: '打包中', done: '已完成', partial: '部分完成', error: '失败'})[status] || status;
+
+  async function showTasks() {
+    showModal('<div class="modal-head"><div><p class="eyebrow">MY REMIX TASKS</p><h3>我的任务</h3></div><button onclick="RemixWorkbench.closeModal()">×</button></div><div class="remix-access-list"><div class="empty-state compact">正在加载任务…</div></div>');
+    const list = document.querySelector('#remix-modal .remix-access-list');
+    try {
+      const data = await api('/tasks');
+      const tasks = (data.tasks || []).filter(task => remixTaskTypes.has(task.type));
+      if (!list?.isConnected) return;
+      list.innerHTML = tasks.length ? tasks.map(task => {
+        const complete = ['done', 'partial'].includes(task.status);
+        const progress = task.total ? `${task.done || 0}/${task.total}` : '—';
+        return `<article class="remix-access-row"><div><strong>${escapeHtml(task.title || taskTypeLabel(task.type))}</strong><small>${escapeHtml(taskTypeLabel(task.type))} · ${escapeHtml(task.created_at || '')} · ${progress}</small></div><div><span class="status-pill status-${escapeHtml(task.status || '')}">${escapeHtml(taskStatusLabel(task.status || ''))}</span>${task.type === 'remix_final' && complete ? `<a class="btn-soft" href="/download/${encodeURIComponent(task.id)}">下载 ZIP</a>` : ''}</div></article>`;
+      }).join('') : '<div class="empty-state compact">暂无混剪任务。</div>';
+    } catch (error) {
+      if (list?.isConnected) list.innerHTML = `<div class="empty-state compact error">${escapeHtml(error.message)}</div>`;
+    }
+  }
+
+  async function showArtifacts() {
+    showModal('<div class="modal-head"><div><p class="eyebrow">REMIX ARTIFACTS</p><h3>产物中心</h3></div><button onclick="RemixWorkbench.closeModal()">×</button></div><div class="remix-access-list"><div class="empty-state compact">正在加载产物…</div></div>');
+    const list = document.querySelector('#remix-modal .remix-access-list');
+    try {
+      const data = await api('/api/remix/artifacts');
+      const artifacts = data.artifacts || [];
+      if (!list?.isConnected) return;
+      list.innerHTML = artifacts.length ? artifacts.map(item => `<article class="remix-access-row"><div><strong>${escapeHtml(item.name)}</strong><small>高清成片 ZIP · ${escapeHtml(item.updated_at || item.created_at || '')}</small></div><a class="btn-soft" href="${escapeHtml(item.download_url)}">下载 ZIP</a></article>`).join('') : '<div class="empty-state compact">暂无已完成的高清成片 ZIP。</div>';
+    } catch (error) {
+      if (list?.isConnected) list.innerHTML = `<div class="empty-state compact error">${escapeHtml(error.message)}</div>`;
+    }
+  }
+
   function showCreateModal() {
     showModal(`<div class="modal-head"><div><p class="eyebrow">NEW REMIX PROJECT</p><h3>新建混剪项目</h3></div><button onclick="RemixWorkbench.closeModal()">×</button></div>
       <form onsubmit="RemixWorkbench.createProject(event)" class="modal-form">
@@ -93,5 +127,5 @@
     } catch (error) { notify(error.message, 'error'); }
   }
 
-  window.RemixWorkbench = {open, search, showCreateModal, closeModal, createProject, deleteProject};
+  window.RemixWorkbench = {open, search, showTasks, showArtifacts, showCreateModal, closeModal, createProject, deleteProject};
 })();
