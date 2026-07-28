@@ -419,6 +419,6 @@
   function formatSize(bytes){if(!bytes)return'—';return bytes>1048576?`${(bytes/1048576).toFixed(1)} MB`:`${Math.ceil(bytes/1024)} KB`;}
   function formatDuration(seconds){if(!seconds)return'—';const value=Math.round(seconds);return `${Math.floor(value/60)}:${String(value%60).padStart(2,'0')}`;}
 
-  window.RemixWorkbench={open,save,renameProject,selectSlot,searchClips,openAssetLibrary,addSlot,importSlot,removeSlot,updateSlot,updateEditMode,updateShotCount,updateSpec,updateAudioMode,dragStart,dropSlot,uploadAudio,uploadWatermark,updateAsset,updateAudioRange,deleteAsset,deleteWatermark,toggleAudio,plan,toggleSelection,selectPreviewItems,selectFavorites,setPreviewSort,setPreviewTagFilter,setReviewTag,startRender,showLibraryImport,importLibraryStructure,showSettings,closeModal,saveSettings};
+  window.RemixWorkbench={open,save,renameProject,selectSlot,searchClips,openAssetLibrary,addSlot,importSlot,removeSlot,updateSlot,updateEditMode,updateShotCount,updateSpec,updateAudioMode,dragStart,dropSlot,uploadAudio,uploadWatermark,updateAsset,updateAudioRange,deleteAsset,deleteWatermark,toggleAudio,plan,toggleSelection,selectPreviewItems,selectFavorites,setPreviewSort,setPreviewTagFilter,setReviewTag,startRender,submitFinalRender,showLibraryImport,importLibraryStructure,showSettings,closeModal,saveSettings};
   window.addEventListener('DOMContentLoaded',open);
 })();
