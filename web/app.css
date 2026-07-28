@@ -1388,7 +1388,7 @@ input:focus,select:focus,textarea:focus { box-shadow:0 0 0 3px rgba(255,122,47,.
 .continuous-frame { position:relative; display:block; min-width:0; height:38px; overflow:hidden; border:1px solid transparent; border-radius:3px; background:#3A332E; cursor:crosshair; }
 .continuous-frame img { display:block; width:100%; height:100%; object-fit:cover; }
 .continuous-frame small { position:absolute; right:1px; bottom:1px; padding:1px 2px; color:#fff; background:rgba(0,0,0,.58); font-size:5px; line-height:1; }
-.continuous-frame.active { border-color:#fff; box-shadow:0 0 0 2px var(--primary); z-index:2; }
+.continuous-frame.active { border-color:#fff; box-shadow:0 0 0 2px var(--primary); z-index:2; }.continuous-frame.active:after { position:absolute; z-index:3; top:0; bottom:0; left:50%; width:3px; content:""; background:#fff; box-shadow:0 0 0 1px var(--primary); transform:translateX(-50%); pointer-events:none; }
 .continuous-marker { position:absolute; z-index:4; top:0; bottom:0; left:50%; width:3px; padding:0; border:0; border-radius:0; background:var(--primary)!important; box-shadow:0 0 0 1px #fff; cursor:ew-resize; transform:translateX(-50%); }
 .continuous-marker:before { position:absolute; top:0; left:50%; width:10px; height:10px; content:""; border:2px solid #fff; border-radius:50%; background:var(--primary); transform:translate(-50%,-3px); }
 .continuous-marker.selected { background:#FFD08D!important; }.continuous-marker.selected:before { background:#FFD08D; }
