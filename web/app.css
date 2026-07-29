@@ -1325,9 +1325,9 @@ input:focus,select:focus,textarea:focus { box-shadow:0 0 0 3px rgba(255,122,47,.
 .asset-target-hint { margin:7px 0; padding:6px 7px; color:#8C542B; border-radius:7px; background:#FFF1E7; font-size:8px; line-height:1.45; }
 
 /* 素材库默认展示；画面拆分仅在进入拆分页后显示源成片。 */
-.asset-library-main { min-height:calc(100vh - 130px); padding:18px; border:1px solid var(--border); border-radius:14px; background:#fff; box-shadow:0 8px 28px rgba(60,40,20,.035); }
+.asset-library-main { min-height:calc(100vh - 130px); padding:18px; border:1px solid #EEE7E1; border-radius:14px; background:#fff; box-shadow:0 5px 18px rgba(60,40,20,.025); }
 .library-target { margin-bottom:14px; font-size:9px; }
-.asset-library-card-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:12px; }
+.asset-library-card-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:10px; }
 .asset-library-card { padding:12px; border:1px solid var(--border); border-radius:11px; background:#FCFAF8; }
 .asset-library-card-head { display:flex; align-items:flex-start; justify-content:space-between; gap:8px; }
 .asset-library-card-head h3 { margin:2px 0; color:var(--text-1); font-size:13px; }
@@ -1346,8 +1346,8 @@ input:focus,select:focus,textarea:focus { box-shadow:0 0 0 3px rgba(255,122,47,.
 .asset-clip-action-list button { width:100%; padding:9px 10px; text-align:left; font-size:10px; }
 .asset-library-previews > span { display:flex; align-items:center; justify-content:center; grid-column:1/-1; color:var(--text-3); border-radius:6px; background:#F3EEE9; font-size:8px; }
 .asset-library-card-actions { min-height:26px; display:flex; align-items:center; }
-.asset-folder-layout { display:grid; grid-template-columns:210px minmax(0,1fr); gap:14px; }
-.asset-project-tree { align-self:start; padding:12px; border:1px solid var(--border); border-radius:11px; background:#FCFAF8; }
+.asset-folder-layout { display:grid; grid-template-columns:218px minmax(0,1fr); gap:18px; }
+.asset-project-tree { align-self:start; padding:12px; border:1px solid #E9E1DA; border-radius:11px; background:#FCFAF8; }
 .asset-project-tree > p { margin:7px 0 10px; color:var(--text-3); font-size:8px; line-height:1.55; }
 .asset-project-list { display:flex; flex-direction:column; gap:5px; }
 .asset-project-item { width:100%; padding:9px; display:flex; flex-direction:column; align-items:flex-start; gap:3px; color:var(--text-2); border:1px solid transparent; border-radius:8px; background:#fff; text-align:left; }
@@ -1355,7 +1355,8 @@ input:focus,select:focus,textarea:focus { box-shadow:0 0 0 3px rgba(255,122,47,.
 .asset-project-item small { color:var(--text-3); font-size:7px; }
 .asset-project-item.active { color:var(--text-1); border-color:#F5C8AA; background:#FFF3EA; }
 .asset-project-content { min-width:0; }
-.asset-project-content-head { min-height:54px; margin-bottom:10px; padding:11px 12px; display:flex; align-items:center; justify-content:space-between; gap:10px; border:1px solid var(--border); border-radius:11px; background:#FCFAF8; }
+.asset-project-content-head { min-height:54px; margin-bottom:12px; padding:2px 0 12px; display:flex; align-items:center; justify-content:space-between; gap:12px; border-bottom:1px solid #E9E1DA; }
+.asset-project-content-head > div:first-child { min-width:0; }
 .asset-project-content-head h3 { margin:2px 0; font-size:14px; }
 .asset-project-content-head small { color:var(--text-3); font-size:8px; }
 .asset-project-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:5px; }
@@ -1371,6 +1372,9 @@ input:focus,select:focus,textarea:focus { box-shadow:0 0 0 3px rgba(255,122,47,.
 .unclassified-clip strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:8px; }
 .unclassified-clip small { color:var(--text-3); font-size:7px; }
 .unclassified-clip .btn-soft { padding:5px; font-size:7px; }
+.asset-library-main .asset-workbench-head > div:first-child { min-width:0; }
+.asset-library-main .asset-workbench-head > div:last-child { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px; }
+.asset-library-main .asset-workbench-head > div:last-child button { white-space:nowrap; }
 .source-batch-actions { display:flex; gap:5px; margin:7px 0; }
 .source-batch-actions button { flex:1; padding:5px; font-size:7px; }
 .split-source-card { position:relative; width:100%; margin:0; padding:0; display:block; border:1px solid transparent; border-radius:9px; background:#FCFAF8; }
@@ -1393,7 +1397,8 @@ input:focus,select:focus,textarea:focus { box-shadow:0 0 0 3px rgba(255,122,47,.
 .continuous-marker { position:absolute; z-index:4; top:0; bottom:0; left:50%; width:3px; padding:0; border:0; border-radius:0; background:var(--primary)!important; box-shadow:0 0 0 1px #fff; cursor:ew-resize; transform:translateX(-50%); }
 .continuous-marker:before { position:absolute; top:0; left:50%; width:10px; height:10px; content:""; border:2px solid #fff; border-radius:50%; background:var(--primary); transform:translate(-50%,-3px); }
 .continuous-marker.selected { background:#FFD08D!important; }.continuous-marker.selected:before { background:#FFD08D; }
-@media (max-width:760px) { .asset-library-main { padding:12px; }.asset-folder-layout { grid-template-columns:1fr; }.asset-project-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }.asset-library-card-grid { grid-template-columns:1fr 1fr; }.asset-workbench-layout { grid-template-columns:1fr; }.asset-library-rail { position:static; max-height:none; }.timeline-filmstrip { grid-template-columns:repeat(auto-fill,minmax(54px,1fr)); }.timeline-filmstrip span { height:44px; } }
+@media (max-width:1060px) { .asset-folder-layout { grid-template-columns:1fr; gap:12px; }.asset-project-tree { padding:10px; }.asset-project-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(165px,1fr)); gap:6px; } }
+@media (max-width:760px) { .asset-library-main { padding:12px; }.asset-workbench-head { gap:10px; }.asset-library-main .asset-workbench-head > div:last-child { justify-content:flex-start; }.asset-project-content-head { align-items:flex-start; flex-direction:column; }.asset-project-actions { justify-content:flex-start; }.asset-project-list { grid-template-columns:repeat(2,minmax(0,1fr)); }.asset-library-card-grid { grid-template-columns:1fr 1fr; }.asset-workbench-layout { grid-template-columns:1fr; }.asset-library-rail { position:static; max-height:none; }.timeline-filmstrip { grid-template-columns:repeat(auto-fill,minmax(54px,1fr)); }.timeline-filmstrip span { height:44px; } }
 
 @media (max-width: 1280px) {
   .editor-grid { grid-template-columns:195px minmax(540px,1fr) 280px; }
