@@ -33,6 +33,8 @@ MAX_MEDIA_FILES_PER_REQUEST = int(os.getenv("MAX_MEDIA_FILES_PER_REQUEST", "50")
 LOGIN_MAX_FAILURES = int(os.getenv("LOGIN_MAX_FAILURES", "5"))
 LOGIN_WINDOW_SECONDS = int(os.getenv("LOGIN_WINDOW_SECONDS", "900"))
 LOGIN_LOCK_SECONDS = int(os.getenv("LOGIN_LOCK_SECONDS", "900"))
+# 与 AI Workbench 共用时，用于校验其发起的短时单点登录令牌；留空即不启用。
+AI_SUITE_SSO_SECRET = os.getenv("AI_SUITE_SSO_SECRET", "").strip()
 
 
 def _positive_int_env(name, default):
