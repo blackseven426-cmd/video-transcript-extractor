@@ -49,9 +49,10 @@ def _decode_payload(token, secret, now=None):
     if expires_at <= current_time or expires_at - issued_at > _SSO_TOKEN_TTL_SECONDS:
         raise ValueError("expired token")
     subject = str(payload.get("sub") or "")
-    username = str(payload.get("username") or "")
-    if not _SSO_SUB_RE.fullmatch(subject) or not username:
+    username = str(payload.get("username") or "").strip()
+    if not _SSO_SUB_RE.fullmatch(subject) or not username or len(username) > 128:
         raise ValueError("invalid token identity")
+    payload["username"] = username
     return payload
 
 
@@ -65,9 +66,11 @@ def login():
     except ValueError:
         return jsonify({"error": "单点登录凭证无效或已过期，请返回工作台重试"}), 401
 
-    user = f"workbench_{payload['sub']}"
+    user = str(payload["username"]).strip()
     session.clear()
     session["user"] = user
+    session["display_name"] = str(payload.get("display_name") or user).strip() or user
+    session["workbench_user_id"] = payload["sub"]
     session["role"] = "admin" if payload.get("role") in ("超管", "超级管理员") else "internal"
     session["sso_source"] = "ai_workbench"
     if AI_WORKBENCH_URL:
