@@ -309,6 +309,6 @@ def app_config():
         "has_server_cookie": bool(DOUYIN_COOKIE_PATH),
         "has_browser_cookie": browser_cookie,
         "has_ygj_token": bool(YGJ_TOKEN),
-        "current_user": session.get("display_name") or session.get("user", ""),
+        "current_user": session.get("user", ""),
         "is_admin": session.get("user") == "admin",
     })
