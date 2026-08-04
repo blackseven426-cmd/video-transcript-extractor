@@ -400,13 +400,16 @@ def _render_worker_count(kind, job_count):
 
 def run_render_batch(batch_id, spec, output_jobs, media, output_dir, kind, export_name=None):
     with db_conn() as connection:
-        connection.execute(
-            "UPDATE mix_render_batches SET status='running',updated_at=? WHERE id=?",
+        started = connection.execute(
+            "UPDATE mix_render_batches SET status='running',updated_at=? WHERE id=? AND status='queued'",
             (_now(), batch_id),
-        )
+        ).rowcount
+        if not started:
+            return
         if kind == "final":
             connection.execute(
-                "UPDATE tasks SET status='running',updated_at=? WHERE id=? AND type='remix_final'",
+                "UPDATE tasks SET status='running',updated_at=? "
+                "WHERE id=? AND type='remix_final' AND status='queued'",
                 (_now(), batch_id),
             )
     limiter = _PREVIEW_RENDER_LIMITER if kind == "preview" else _FINAL_RENDER_LIMITER
@@ -419,27 +422,37 @@ def run_render_batch(batch_id, spec, output_jobs, media, output_dir, kind, expor
         output_path = os.path.join(output_dir, extension_name)
         try:
             with db_conn() as connection:
-                connection.execute(
-                    "UPDATE mix_outputs SET status='running',updated_at=? WHERE id=?",
-                    (_now(), output_id),
-                )
+                started = connection.execute(
+                    "UPDATE mix_outputs SET status='running',updated_at=? "
+                    "WHERE id=? AND status='queued' AND EXISTS ("
+                    "SELECT 1 FROM mix_render_batches WHERE id=? AND status='running')",
+                    (_now(), output_id, batch_id),
+                ).rowcount
+                if not started:
+                    return None
             with limiter:
                 duration = render_item(item, spec, media, output_path, kind=kind)
             with db_conn() as connection:
-                connection.execute(
-                    "UPDATE mix_outputs SET status='done',file_path=?,duration=?,updated_at=? WHERE id=?",
+                saved = connection.execute(
+                    "UPDATE mix_outputs SET status='done',file_path=?,duration=?,updated_at=? "
+                    "WHERE id=? AND status='running'",
                     (output_path, duration, _now(), output_id),
-                )
+                ).rowcount
+            if not saved:
+                if os.path.exists(output_path):
+                    os.remove(output_path)
+                return None
             return True
         except Exception as exc:
             if os.path.exists(output_path):
                 os.remove(output_path)
             with db_conn() as connection:
-                connection.execute(
-                    "UPDATE mix_outputs SET status='error',error=?,updated_at=? WHERE id=?",
+                failed = connection.execute(
+                    "UPDATE mix_outputs SET status='error',error=?,updated_at=? "
+                    "WHERE id=? AND status='running'",
                     (str(exc)[:500], _now(), output_id),
-                )
-            return False
+                ).rowcount
+            return False if failed else None
 
     success = 0
     failed = 0
@@ -448,29 +461,38 @@ def run_render_batch(batch_id, spec, output_jobs, media, output_dir, kind, expor
         futures = [executor.submit(render_one, index, job) for index, job in enumerate(output_jobs, 1)]
         for done, future in enumerate(as_completed(futures), 1):
             try:
-                if future.result():
+                result = future.result()
+                if result is True:
                     success += 1
-                else:
+                elif result is False:
                     failed += 1
             except Exception:
                 failed += 1
             with db_conn() as connection:
                 connection.execute(
-                    "UPDATE mix_render_batches SET done=?,updated_at=? WHERE id=?",
+                    "UPDATE mix_render_batches SET done=?,updated_at=? WHERE id=? AND status='running'",
                     (done, _now(), batch_id),
                 )
                 if kind == "final":
                     connection.execute(
-                        "UPDATE tasks SET done=?,updated_at=? WHERE id=? AND type='remix_final'",
+                        "UPDATE tasks SET done=?,updated_at=? "
+                        "WHERE id=? AND type='remix_final' AND status='running'",
                         (done, _now(), batch_id),
                     )
+    with db_conn() as connection:
+        batch_status = connection.execute(
+            "SELECT status FROM mix_render_batches WHERE id=?", (batch_id,)
+        ).fetchone()
+    if not batch_status or batch_status["status"] == "cancelled":
+        return
     status = "done" if failed == 0 else ("partial" if success else "error")
     error = f"{failed} 条生成失败" if failed else None
     archive_path = None
     if kind == "final" and success:
         with db_conn() as connection:
             connection.execute(
-                "UPDATE tasks SET status='packing',updated_at=? WHERE id=? AND type='remix_final'",
+                "UPDATE tasks SET status='packing',updated_at=? "
+                "WHERE id=? AND type='remix_final' AND status='running'",
                 (_now(), batch_id),
             )
         try:
@@ -479,14 +501,17 @@ def run_render_batch(batch_id, spec, output_jobs, media, output_dir, kind, expor
             status = "error"
             error = f"成片已生成，但打包失败：{exc}"
     with db_conn() as connection:
-        connection.execute(
-            "UPDATE mix_render_batches SET status=?,error=?,updated_at=? WHERE id=?",
+        completed = connection.execute(
+            "UPDATE mix_render_batches SET status=?,error=?,updated_at=? "
+            "WHERE id=? AND status='running'",
             (status, error, _now(), batch_id),
-        )
-        if kind == "final":
+        ).rowcount
+        if kind == "final" and completed:
             task_status = status if status in {"done", "partial"} and archive_path else "error"
             connection.execute(
                 "UPDATE tasks SET status=?,done=?,out_path=?,error=?,updated_at=? "
-                "WHERE id=? AND type='remix_final'",
+                "WHERE id=? AND type='remix_final' AND status IN ('running','packing')",
                 (task_status, len(output_jobs), archive_path, error, _now(), batch_id),
             )
+    if archive_path and not completed and os.path.exists(archive_path):
+        os.remove(archive_path)

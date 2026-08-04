@@ -1867,6 +1867,39 @@ def remix_render_batch(batch_id):
     return jsonify({"batch": _serialize_batch(batch)})
 
 
+@remix_bp.route("/api/remix/render-batches/<batch_id>/cancel", methods=["POST"])
+def remix_cancel_render_batch(batch_id):
+    with db_conn() as conn:
+        batch = conn.execute(
+            "SELECT * FROM mix_render_batches WHERE id=? AND user=?",
+            (batch_id, session["user"]),
+        ).fetchone()
+        if not batch:
+            return jsonify({"error": "渲染批次不存在或无权访问"}), 404
+        cancelled = conn.execute(
+            "UPDATE mix_render_batches SET status='cancelled',error='用户已终止任务',updated_at=? "
+            "WHERE id=? AND user=? AND status IN ('queued','running')",
+            (_now(), batch_id, session["user"]),
+        ).rowcount
+        if cancelled:
+            conn.execute(
+                "UPDATE mix_outputs SET status='cancelled',error='用户已终止任务',updated_at=? "
+                "WHERE batch_id=? AND user=? AND status IN ('queued','running')",
+                (_now(), batch_id, session["user"]),
+            )
+            conn.execute(
+                "UPDATE tasks SET status='cancelled',error='用户已终止任务',updated_at=? "
+                "WHERE id=? AND user=? AND type='remix_final' "
+                "AND status IN ('queued','running','packing')",
+                (_now(), batch_id, session["user"]),
+            )
+        batch = conn.execute(
+            "SELECT * FROM mix_render_batches WHERE id=? AND user=?",
+            (batch_id, session["user"]),
+        ).fetchone()
+    return jsonify({"batch": _serialize_batch(batch)})
+
+
 @remix_bp.route("/api/remix/outputs/<output_id>/file")
 def remix_output_file(output_id):
     with db_conn() as conn:

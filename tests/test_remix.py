@@ -352,6 +352,92 @@ class RemixApiTests(unittest.TestCase):
         self.assertEqual(body["capacity"], 12)
         self.assertEqual(len({item["signature"] for item in body["items"]}), 12)
 
+    def test_restart_marks_interrupted_render_state_as_error_and_allows_retry(self):
+        project = self.create_project()
+        spec = project["spec"]
+        spec.update(sample_spec())
+        self.client.put(
+            f"/api/remix/projects/{project['id']}",
+            json={"name": project["name"], "spec": spec},
+        )
+        plan = self.client.post(
+            f"/api/remix/projects/{project['id']}/plan",
+            json={"target_count": 1, "seed": 42},
+        ).get_json()
+        signature = plan["items"][0]["signature"]
+        with patch("routes.remix_routes.threading.Thread"):
+            started = self.client.post(
+                f"/api/remix/projects/{project['id']}/plans/{plan['plan_id']}/render",
+                json={"kind": "preview", "signatures": [signature]},
+            )
+        self.assertEqual(started.status_code, 202)
+        batch_id = started.get_json()["batch"]["id"]
+        with db.db_conn() as connection:
+            connection.execute("UPDATE mix_render_batches SET status='running' WHERE id=?", (batch_id,))
+            connection.execute("UPDATE mix_outputs SET status='running' WHERE batch_id=?", (batch_id,))
+
+        db.init_db()
+
+        with db.db_conn() as connection:
+            batch = connection.execute("SELECT status,error FROM mix_render_batches WHERE id=?", (batch_id,)).fetchone()
+            output = connection.execute("SELECT status,error FROM mix_outputs WHERE batch_id=?", (batch_id,)).fetchone()
+        self.assertEqual(batch["status"], "error")
+        self.assertEqual(output["status"], "error")
+        self.assertIn("服务重启", batch["error"])
+        self.assertIn("服务重启", output["error"])
+
+        with patch("routes.remix_routes.threading.Thread"):
+            retried = self.client.post(
+                f"/api/remix/projects/{project['id']}/plans/{plan['plan_id']}/render",
+                json={"kind": "preview", "signatures": [signature]},
+            )
+        self.assertEqual(retried.status_code, 202)
+
+    def test_render_batch_can_be_cancelled_and_worker_cannot_restart_it(self):
+        project = self.create_project()
+        spec = project["spec"]
+        spec.update(sample_spec())
+        self.client.put(
+            f"/api/remix/projects/{project['id']}",
+            json={"name": project["name"], "spec": spec},
+        )
+        plan = self.client.post(
+            f"/api/remix/projects/{project['id']}/plan",
+            json={"target_count": 1, "seed": 42},
+        ).get_json()
+        signature = plan["items"][0]["signature"]
+        with patch("routes.remix_routes.threading.Thread") as thread:
+            started = self.client.post(
+                f"/api/remix/projects/{project['id']}/plans/{plan['plan_id']}/render",
+                json={"kind": "final", "signatures": [signature], "export_name": "可终止任务"},
+            )
+        self.assertEqual(started.status_code, 202)
+        batch_id = started.get_json()["batch"]["id"]
+        worker_args = thread.call_args.kwargs["args"]
+
+        cancelled = self.client.post(f"/api/remix/render-batches/{batch_id}/cancel")
+
+        self.assertEqual(cancelled.status_code, 200)
+        self.assertEqual(cancelled.get_json()["batch"]["status"], "cancelled")
+        self.assertTrue(all(output["status"] == "cancelled" for output in cancelled.get_json()["batch"]["outputs"]))
+        with db.db_conn() as connection:
+            task = connection.execute("SELECT status FROM tasks WHERE id=?", (batch_id,)).fetchone()
+        self.assertEqual(task["status"], "cancelled")
+
+        with patch("services.remix.renderer.render_item") as render:
+            run_render_batch(*worker_args)
+        render.assert_not_called()
+        with db.db_conn() as connection:
+            batch = connection.execute("SELECT status FROM mix_render_batches WHERE id=?", (batch_id,)).fetchone()
+        self.assertEqual(batch["status"], "cancelled")
+
+        with patch("routes.remix_routes.threading.Thread"):
+            retried = self.client.post(
+                f"/api/remix/projects/{project['id']}/plans/{plan['plan_id']}/render",
+                json={"kind": "final", "signatures": [signature], "export_name": "重试任务"},
+            )
+        self.assertEqual(retried.status_code, 202)
+
     def test_preview_review_tag_is_persisted_in_plan(self):
         project = self.create_project()
         spec = project["spec"]

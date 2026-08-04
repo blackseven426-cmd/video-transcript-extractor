@@ -374,6 +374,17 @@ def init_db():
             "WHERE status IN ('queued','running','packing','stopping')",
             (_now(),),
         )
+        conn.execute(
+            "UPDATE mix_outputs SET status='error', error='服务重启，渲染任务已中断', updated_at=? "
+            "WHERE status IN ('queued','running') AND batch_id IN ("
+            "SELECT id FROM mix_render_batches WHERE status IN ('queued','running'))",
+            (_now(),),
+        )
+        conn.execute(
+            "UPDATE mix_render_batches SET status='error', error='服务重启，渲染任务已中断', updated_at=? "
+            "WHERE status IN ('queued','running')",
+            (_now(),),
+        )
     migrated = migrate_workspace_paths()
     if migrated:
         print(f"已修复 {migrated} 条迁移后的工作空间文件路径")
