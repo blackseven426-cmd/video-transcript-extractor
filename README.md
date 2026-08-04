@@ -390,6 +390,8 @@ ZIP 使用封装方式集中交付多个 MP4。视频文件本身已经压缩，
 | `PUBLIC_TRIAL_MODE` | 公网试用安全启动检查 | `0` |
 | `TRUST_PROXY_HEADERS` | 信任安全隧道的转发 IP/HTTPS 头 | `0` |
 | `SESSION_COOKIE_SECURE` | 仅通过 HTTPS 发送 Session Cookie | `0` |
+| `AI_SUITE_SSO_SECRET` | 与 AI Workbench 共用的短时单点登录签名密钥 | 无 |
+| `AI_WORKBENCH_URL` | SSO 登录后返回统一 Workbench 的地址 | 无 |
 | `MAX_UPLOAD_BYTES` | 单次上传请求最大字节数 | `1073741824`（1GB） |
 | `MAX_SOURCE_FILES_PER_REQUEST` | 一次导入源成片数量上限 | `20` |
 | `MAX_MEDIA_FILES_PER_REQUEST` | 一次上传普通素材数量上限 | `50` |
