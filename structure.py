@@ -8,15 +8,21 @@ import json
 import time
 import random
 import requests as _req
-import os
 
-ENABLE_DEEPSEEK = os.getenv("ENABLE_DEEPSEEK", "1").strip().lower() in ("1", "true", "yes", "on")
-DEEPSEEK_KEY = (os.getenv("DEEPSEEK_API_KEY") or os.getenv("DEEPSEEK_KEY", "")) if ENABLE_DEEPSEEK else ""
-DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-v4-flash")
-DEEPSEEK_PROXY = os.getenv("DEEPSEEK_PROXY", "").strip()
+from config import DEEPSEEK_KEY, DEEPSEEK_MODEL, DEEPSEEK_PROXY, STRUCTURE_MODEL
+
 PROXY = {"http": DEEPSEEK_PROXY, "https": DEEPSEEK_PROXY} if DEEPSEEK_PROXY else None
 
 FIELDS = ["钩子", "痛点", "功效", "买点", "促单"]
+_MAX_SOURCE_TEXT_CHARS = 12000
+_MAX_USER_MESSAGE_CHARS = 18000
+_MAX_CASE_TEXT_CHARS = 700
+_MAX_CASE_OUTPUT_CHARS = 1200
+_MAX_HOT_SENTENCES = 60
+_STRUCTURE_MAX_TOKENS = 4096
+_STRUCTURE_MAX_ATTEMPTS = 3
+_STRUCTURE_REQUEST_TIMEOUT = (10, 35)
+_RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 
 _STRUCT_SYS = """你是带货短视频文案结构分析师。把用户给的口播文案按功能拆解，严格只输出 JSON，不要任何解释。
 
@@ -167,7 +173,129 @@ def _format_hot_hits(items):
     return ""
 
 
-def structure_one(text, hot_sentences=None, case_examples=None):
+def _build_structure_request(text, hot_sentences=None, case_examples=None):
+    """保留完整原文，超长时优先缩减参考案例和高频句。"""
+    source = str(text or "").strip()
+    if len(source) > _MAX_SOURCE_TEXT_CHARS:
+        raise ValueError(
+            f"文案过长（{len(source)} 字符，单条最多 {_MAX_SOURCE_TEXT_CHARS} 字符），请拆分后再结构化"
+        )
+
+    sys_prompt = _STRUCT_SYS
+    user_msg = source
+    notices = []
+    remaining = _MAX_USER_MESSAGE_CHARS - len(user_msg)
+
+    case_lines = []
+    for index, example in enumerate(case_examples or [], 1):
+        assistant = example.get("assistant") or {}
+        block = (
+            f"案例{index}原文：{str(example.get('text') or '')[:_MAX_CASE_TEXT_CHARS]}\n"
+            f"案例{index}标准输出：{json.dumps(assistant, ensure_ascii=False)[:_MAX_CASE_OUTPUT_CHARS]}"
+        )
+        if len(block) + 2 > remaining:
+            break
+        case_lines.append(block)
+        remaining -= len(block) + 2
+    if case_lines:
+        sys_prompt += _CASE_ADDENDUM
+        user_msg += "\n\n【历史标准案例】\n" + "\n".join(case_lines)
+    if case_examples and len(case_lines) < len(case_examples):
+        notices.append(f"案例参考已从 {len(case_examples)} 条缩减为 {len(case_lines)} 条")
+
+    hot_lines = []
+    for sentence in (hot_sentences or [])[:_MAX_HOT_SENTENCES]:
+        line = f"- {str(sentence).strip()}"
+        if not line.strip() or len(line) + 1 > remaining:
+            break
+        hot_lines.append(line)
+        remaining -= len(line) + 1
+    if hot_lines:
+        sys_prompt += _HOT_ADDENDUM
+        user_msg += "\n\n【高频句参考清单】\n" + "\n".join(hot_lines)
+    if hot_sentences and len(hot_lines) < len(hot_sentences):
+        notices.append(f"高频句参考已从 {len(hot_sentences)} 条缩减为 {len(hot_lines)} 条")
+    return sys_prompt, user_msg, "；".join(notices)
+
+
+def _normalize_sequence(value):
+    if isinstance(value, list):
+        labels = [str(item).strip() for item in value]
+    else:
+        labels = re.split(r"(?:→|->|｜|\||,|，|、|\s)+", str(value or ""))
+    return [label for label in labels if label in FIELDS]
+
+
+def _parse_structure_content(content, text, hot_sentences=None):
+    match = re.search(r"\{.*\}", str(content or ""), re.S)
+    if not match:
+        raise ValueError("DeepSeek 返回内容不是 JSON")
+    data = json.loads(match.group())
+    if not isinstance(data, dict):
+        raise ValueError("DeepSeek JSON 不是对象")
+
+    out = {}
+    for field in FIELDS:
+        value = data.get(field, []) if field in ("钩子", "功效") else data.get(field, "")
+        if isinstance(value, list):
+            out[field] = "｜".join(str(item).strip() for item in value if str(item).strip())
+        else:
+            out[field] = str(value or "").strip()
+    sequence = _normalize_sequence(data.get("结构序列", ""))
+    if not sequence:
+        raise ValueError("DeepSeek 返回缺少有效的“结构序列”")
+    if not any(out.values()) and not data.get("顺序拆解"):
+        raise ValueError("DeepSeek 返回的结构内容为空")
+    out["结构序列"] = "→".join(sequence)
+    out["顺序拆解"] = _format_ordered_segments(text, data, out)
+    out["备注"] = str(data.get("备注", "") or "").strip()
+    if hot_sentences:
+        hits = _normalize_hot_hits(text, data.get("高频句命中", []))
+        out["_高频句命中明细"] = hits
+        out["高频句命中"] = _format_hot_hits(hits)
+    return out
+
+
+def _is_cancelled(is_cancelled):
+    return bool(is_cancelled and is_cancelled())
+
+
+def _retry_delay_seconds(response, attempt):
+    """优先遵循服务端的 Retry-After，再以指数退避错开同批请求。"""
+    retry_after = ""
+    try:
+        retry_after = response.headers.get("Retry-After", "")
+    except AttributeError:
+        pass
+    try:
+        return max(0.0, min(float(retry_after), 60.0))
+    except (TypeError, ValueError):
+        return (2 ** (attempt + 1)) + random.uniform(0, 1)
+
+
+def _wait_before_retry(response, attempt, is_cancelled, delay=None):
+    deadline = time.monotonic() + (delay if delay is not None else _retry_delay_seconds(response, attempt))
+    while True:
+        if _is_cancelled(is_cancelled):
+            return False
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return True
+        time.sleep(min(0.25, remaining))
+
+
+def _http_error_message(status_code):
+    labels = {
+        429: "请求过于频繁",
+        500: "DeepSeek 服务异常",
+        502: "DeepSeek 网关异常",
+        503: "DeepSeek 服务繁忙",
+        504: "DeepSeek 响应超时",
+    }
+    return f"HTTP {status_code}" + (f"（{labels[status_code]}）" if status_code in labels else "")
+
+
+def structure_one(text, hot_sentences=None, case_examples=None, is_cancelled=None, on_retry=None):
     empty = {f: "" for f in FIELDS}
     empty["结构序列"] = ""
     empty["顺序拆解"] = ""
@@ -176,68 +304,96 @@ def structure_one(text, hot_sentences=None, case_examples=None):
         empty["高频句命中"] = ""
     if not text or not text.strip():
         return empty
+    if _is_cancelled(is_cancelled):
+        empty["_error"] = "任务已停止"
+        return empty
     if not DEEPSEEK_KEY:
         empty["_error"] = "服务器未配置 DEEPSEEK_API_KEY"
         return empty
     last_err = ""
-    sys_prompt = _STRUCT_SYS
-    user_msg = text
-    if case_examples:
-        sys_prompt += _CASE_ADDENDUM
-        lines = ["\n\n【历史标准案例】"]
-        for i, ex in enumerate(case_examples[:5], 1):
-            assistant = ex.get("assistant") or {}
-            lines.append(f"案例{i}原文：{str(ex.get('text') or '')[:900]}")
-            lines.append("案例{i}标准输出：".format(i=i) + json.dumps(assistant, ensure_ascii=False)[:1800])
-        user_msg += "\n".join(lines)
-    if hot_sentences:
-        sys_prompt += _HOT_ADDENDUM
-        user_msg += "\n\n【高频句参考清单】\n" + "\n".join(f"- {s}" for s in hot_sentences[:100])
-    for attempt in range(3):
+    last_http_status = None
+    try:
+        sys_prompt, user_msg, prompt_notice = _build_structure_request(text, hot_sentences, case_examples)
+    except ValueError as error:
+        empty["_error"] = str(error)
+        return empty
+    for attempt in range(_STRUCTURE_MAX_ATTEMPTS):
+        if _is_cancelled(is_cancelled):
+            empty["_error"] = "任务已停止"
+            return empty
         try:
+            retry_hint = "" if not attempt else "\n\n【重试要求】必须输出完整 JSON，且“结构序列”必须为非空标签数组。"
             r = _req.post(
                 "https://api.deepseek.com/v1/chat/completions",
                 headers={"Authorization": f"Bearer {DEEPSEEK_KEY}", "Content-Type": "application/json"},
                 json={
-                    "model": DEEPSEEK_MODEL,
-                    "max_tokens": 32000,
+                    "model": STRUCTURE_MODEL,
+                    "max_tokens": _STRUCTURE_MAX_TOKENS,
+                    "response_format": {"type": "json_object"},
+                    "thinking": {"type": "disabled"},
                     "messages": [
                         {"role": "system", "content": sys_prompt},
-                        {"role": "user", "content": user_msg},
+                        {"role": "user", "content": user_msg + retry_hint},
                     ],
                 },
                 proxies=PROXY,
-                timeout=180,
+                timeout=_STRUCTURE_REQUEST_TIMEOUT,
             )
             if r.status_code != 200:
-                last_err = f"HTTP {r.status_code}"
-                time.sleep(2 ** attempt + random.random())
+                last_http_status = r.status_code
+                last_err = _http_error_message(r.status_code)
+                if r.status_code not in _RETRYABLE_STATUS_CODES:
+                    break
+                if attempt + 1 < _STRUCTURE_MAX_ATTEMPTS:
+                    delay = _retry_delay_seconds(r, attempt)
+                    if on_retry:
+                        on_retry(
+                            f"{last_err}，约 {max(1, int(delay + 0.999))} 秒后重试"
+                            f"（{attempt + 1}/{_STRUCTURE_MAX_ATTEMPTS - 1}）"
+                        )
+                    if _wait_before_retry(r, attempt, is_cancelled, delay):
+                        continue
                 continue
+            last_http_status = None
             j = r.json()
-            content = j["choices"][0]["message"]["content"]
-            m = re.search(r"\{.*\}", content, re.S)
-            data = json.loads(m.group()) if m else {}
-            out = {}
-            for f in FIELDS:
-                val = data.get(f, []) if f in ("钩子", "功效") else data.get(f, "")
-                if isinstance(val, list):
-                    out[f] = "｜".join(str(x).strip() for x in val if x)
-                else:
-                    out[f] = str(val or "").strip()
-            seq = data.get("结构序列", "")
-            if isinstance(seq, list):
-                seq = "→".join(str(x) for x in seq)
-            out["结构序列"] = str(seq or "")
-            out["顺序拆解"] = _format_ordered_segments(text, data, out)
-            out["备注"] = str(data.get("备注", "") or "").strip()
-            if hot_sentences:
-                hits = _normalize_hot_hits(text, data.get("高频句命中", []))
-                out["_高频句命中明细"] = hits
-                out["高频句命中"] = _format_hot_hits(hits)
+            choice = j["choices"][0]
+            content = str(choice["message"].get("content") or "").strip()
+            if not content:
+                finish_reason = choice.get("finish_reason") or "unknown"
+                raise ValueError(f"DeepSeek 返回空内容（finish_reason={finish_reason}）")
+            out = _parse_structure_content(content, text, hot_sentences)
+            if prompt_notice:
+                out["_notice"] = prompt_notice
             return out
+        except _req.Timeout:
+            last_http_status = None
+            last_err = "DeepSeek 请求超时"
+            if attempt + 1 < _STRUCTURE_MAX_ATTEMPTS:
+                delay = _retry_delay_seconds(None, attempt)
+                if on_retry:
+                    on_retry(
+                        f"{last_err}，约 {max(1, int(delay + 0.999))} 秒后重试"
+                        f"（{attempt + 1}/{_STRUCTURE_MAX_ATTEMPTS - 1}）"
+                    )
+                if _wait_before_retry(None, attempt, is_cancelled, delay):
+                    continue
         except Exception as e:
+            last_http_status = None
             last_err = str(e)
-            time.sleep(2 ** attempt + random.random())
+            if attempt + 1 < _STRUCTURE_MAX_ATTEMPTS:
+                delay = _retry_delay_seconds(None, attempt)
+                if on_retry:
+                    on_retry(
+                        f"结构化响应异常，约 {max(1, int(delay + 0.999))} 秒后重试"
+                        f"（{attempt + 1}/{_STRUCTURE_MAX_ATTEMPTS - 1}）"
+                    )
+                if _wait_before_retry(None, attempt, is_cancelled, delay):
+                    continue
+    if _is_cancelled(is_cancelled):
+        empty["_error"] = "任务已停止"
+        return empty
+    if last_http_status in _RETRYABLE_STATUS_CODES:
+        last_err += f"，已重试 {_STRUCTURE_MAX_ATTEMPTS - 1} 次，请稍后重试"
     empty["_error"] = last_err
     return empty
 

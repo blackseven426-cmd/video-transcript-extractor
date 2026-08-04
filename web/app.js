@@ -508,8 +508,11 @@ function startStructure() {
           struEs.close();
           document.getElementById('btn-stru-start').disabled = false;
           document.getElementById('btn-stru-stop').style.display = 'none';
-          document.getElementById('stru-bar').style.width = '100%';
-          document.getElementById('stru-text').textContent = `结构化完成，共 ${struCount} 条`;
+          const stopped = msg.status === 'partial';
+          document.getElementById('stru-bar').style.width = stopped && struTotal ? (struCount / struTotal * 100) + '%' : '100%';
+          document.getElementById('stru-text').textContent = stopped
+            ? `已停止，已保留 ${struCount}/${struTotal} 条结果`
+            : `结构化完成，共 ${struCount} 条`;
           fetch('/status/' + struJobId).then(r => r.json()).then(d => {
             pipelineMarkDone('structure', d.out_path || null);
           }).catch(() => { pipelineMarkDone('structure', null); });

@@ -3,7 +3,7 @@ import time
 import threading
 
 import openpyxl
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from collections import Counter, defaultdict
 
 import structure as stru
@@ -12,6 +12,10 @@ from task_queue import _jobs
 from services.case_library import load_case_library, select_similar_cases
 from services.excel_format import beautify_worksheet
 from services.excel_parser import _clean_path
+
+
+_DEFAULT_STRUCTURE_CONCURRENCY = 4
+_MAX_STRUCTURE_CONCURRENCY = 20
 
 
 def _normalize_header(v):
@@ -97,7 +101,15 @@ def _structure_one_job(d, total, job):
         return
     text = d.get("文案", "")
     case_examples = select_similar_cases(text, job.get("case_library"), job.get("case_k", 3))
-    res = stru.structure_one(text, hot_sentences=job.get("hot_sentences"), case_examples=case_examples)
+    res = stru.structure_one(
+        text,
+        hot_sentences=job.get("hot_sentences"),
+        case_examples=case_examples,
+        is_cancelled=lambda: job.get("stop", False),
+        on_retry=lambda message: q.put({"type": "log", "level": "warn", "msg": message}),
+    )
+    if job.get("stop"):
+        return
     row = {k: d.get(k, "") for k in ["抖音链接", "文案"]}
     row["_sheet_name"] = d.get("_sheet_name", "结构化")
     row["_row_order"] = d.get("_row_order", 0)
@@ -105,13 +117,20 @@ def _structure_one_job(d, total, job):
     row["结构序列"] = res.get("结构序列", "")
     row["顺序拆解"] = res.get("顺序拆解", "")
     row["备注"] = res.get("备注", "")
+    row["_error"] = res.get("_error", "")
+    row["_notice"] = res.get("_notice", "")
     if "高频句命中" in res:
         row["高频句命中"] = res["高频句命中"]
         row["_高频句命中明细"] = res.get("_高频句命中明细", [])
     with job["lock"]:
         job["results"].append(row)
         done = len(job["results"])
-    q.put({"type": "log", "level": "info", "msg": f"[{done}/{total}] {row['结构序列'] or '（未识别出结构）'}"})
+    if row["_error"]:
+        message, level = f"[{done}/{total}] 结构化失败：{row['_error']}", "error"
+    else:
+        suffix = f"（{row['_notice']}）" if row["_notice"] else ""
+        message, level = f"[{done}/{total}] {row['结构序列']}{suffix}", "info"
+    q.put({"type": "log", "level": level, "msg": message})
     q.put({"type": "result", "row": row, "current": done})
 
 
@@ -123,7 +142,8 @@ def run_structure(job_id, config):
     try:
         path = _clean_path(config["excel_path"])
         limit = int(config["limit"])
-        conc = int(config.get("concurrency", 20))
+        requested_conc = int(config.get("concurrency") or _DEFAULT_STRUCTURE_CONCURRENCY)
+        conc = max(1, min(requested_conc, _MAX_STRUCTURE_CONCURRENCY))
         dedup = config.get("dedup", True)
         if not os.path.exists(path):
             log("结果文件不存在", "error"); job["status"] = "error"; q.put({"type": "done"}); return
@@ -154,17 +174,29 @@ def run_structure(job_id, config):
                 log("案例库中没有识别到可用结构化样本", "error"); job["status"] = "error"; q.put({"type": "done"}); return
             job["case_library"] = cases
             log(f"已加载 {len(cases)} 条案例库样本，每条文案参考 TOP {job['case_k']}")
+        if requested_conc != conc:
+            log(f"结构化并发已限制为 {conc}，避免 DeepSeek 服务繁忙", "warn")
         log(f"共 {len(rows)} 条文案，并发 {conc}，开始结构化（DeepSeek）")
         q.put({"type": "total", "total": len(rows)})
-        with ThreadPoolExecutor(max_workers=conc) as ex:
-            futs = [ex.submit(_structure_one_job, d, len(rows), job) for d in rows]
-            for f in as_completed(futs):
-                if job.get("stop"):
-                    ex.shutdown(wait=False, cancel_futures=True); log("已停止", "warn"); break
+        executor = ThreadPoolExecutor(max_workers=conc)
+        pending = {executor.submit(_structure_one_job, d, len(rows), job) for d in rows}
+        stopped = False
+        while pending:
+            if job.get("stop"):
+                stopped = True
+                for future in pending:
+                    future.cancel()
+                executor.shutdown(wait=False, cancel_futures=True)
+                log("已停止，未开始的文案已取消", "warn")
+                break
+            done, pending = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
+            for future in done:
                 try:
-                    f.result()
+                    future.result()
                 except Exception as e:
                     log(f"异常: {e}", "error")
+        if not stopped:
+            executor.shutdown(wait=True)
         job["seq_counter"] = Counter(r["结构序列"] for r in job["results"] if r.get("结构序列")).most_common()
         if job["results"]:
             base = os.path.splitext(os.path.basename(path))[0]
@@ -173,6 +205,14 @@ def run_structure(job_id, config):
             cols = ["抖音链接", "文案", "顺序拆解"] + stru.FIELDS + ["结构序列", "备注"]
             if any(r.get("高频句命中") for r in job["results"]):
                 cols.append("高频句命中")
+            if any(r.get("_notice") for r in job["results"]):
+                cols.append("处理提示")
+                for row in job["results"]:
+                    row["处理提示"] = row.get("_notice", "")
+            if any(r.get("_error") for r in job["results"]):
+                cols.append("失败原因")
+                for row in job["results"]:
+                    row["失败原因"] = row.get("_error", "")
             groups = defaultdict(list)
             for r in sorted(job["results"], key=lambda x: x.get("_row_order", 0)):
                 groups[r.get("_sheet_name") or "结构化"].append(r)
@@ -190,9 +230,19 @@ def run_structure(job_id, config):
                 _write_hot_sentence_sheets(wb, hot, job["results"])
             wb.save(out); job["out_path"] = out
             log(f"✓ 已保存: {out}", "success")
-        job["status"] = "done"; q.put({"type": "done"})
+        job["status"] = "partial" if stopped else "done"
+        update_task(
+            job_id,
+            status=job["status"],
+            out_path=job.get("out_path", ""),
+            total=len(rows),
+            done=len(job["results"]),
+        )
+        q.put({"type": "done", "status": job["status"]})
     except Exception as e:
-        log(f"任务出错: {e}", "error"); job["status"] = "error"; q.put({"type": "done"})
+        log(f"任务出错: {e}", "error"); job["status"] = "error"
+        update_task(job_id, status="error", error=str(e), done=len(job.get("results", [])))
+        q.put({"type": "done", "status": "error"})
 
 
 def _safe_sheet_title(name, used):
