@@ -12,7 +12,7 @@ auth_bp = Blueprint("auth_bp", __name__)
 
 @auth_bp.before_app_request
 def require_login_for_app():
-    if request.endpoint in ("auth_bp.login", "auth_bp.serve_login", "sso_bp.login"):
+    if request.endpoint in ("auth_bp.login", "auth_bp.serve_login"):
         return None
     # 静态文件不拦截
     if request.path.startswith("/web/"):
@@ -43,10 +43,6 @@ def require_login_for_app():
 
 @auth_bp.before_app_request
 def reject_cross_origin_mutations():
-    # AI Workbench 通过签名且短时有效的表单令牌发起单点登录。
-    # 其余跨站写请求仍保持拒绝。
-    if request.path == "/sso/login":
-        return None
     if request.method not in {"POST", "PUT", "PATCH", "DELETE"}:
         return None
     origin = request.headers.get("Origin")
