@@ -27,7 +27,7 @@ def require_login_for_app():
     path = request.path
     if path == "/":
         return redirect("/remix")
-    if path in ("/logout", "/workbench"):
+    if path == "/logout":
         return None
     if path == "/remix" or path.startswith("/remix/") or path.startswith("/api/remix/"):
         return None
@@ -92,9 +92,8 @@ def login():
 @auth_bp.route("/logout", methods=["POST"])
 def logout():
     add_security_event("logout", session.get("user", ""), client_identity())
-    workbench_url = session.get("workbench_url") if session.get("sso_source") == "ai_workbench" else ""
     session.clear()
-    return redirect(workbench_url or url_for("auth_bp.serve_login"))
+    return redirect(url_for("auth_bp.serve_login"))
 
 
 @auth_bp.route("/users")

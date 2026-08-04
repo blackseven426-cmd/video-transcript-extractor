@@ -9,7 +9,7 @@ import time
 from flask import Blueprint, current_app, jsonify, redirect, request, session
 
 from auth import client_identity
-from config import AI_SUITE_SSO_SECRET, AI_WORKBENCH_URL
+from config import AI_SUITE_SSO_SECRET
 from db import add_security_event
 
 
@@ -70,15 +70,5 @@ def login():
     session["user"] = user
     session["role"] = "admin" if payload.get("role") in ("超管", "超级管理员") else "internal"
     session["sso_source"] = "ai_workbench"
-    if AI_WORKBENCH_URL:
-        session["workbench_url"] = AI_WORKBENCH_URL
     add_security_event("sso_login", user, client_identity(), "ai_workbench")
-    return redirect("/")
-
-
-@sso_bp.get("/workbench")
-def back_to_workbench():
-    """回到发起当前 SSO 会话的统一工作台；独立运行时留在 AI HUB。"""
-    if session.get("sso_source") == "ai_workbench" and session.get("workbench_url"):
-        return redirect(session["workbench_url"])
     return redirect("/")

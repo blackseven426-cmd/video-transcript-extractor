@@ -37,8 +37,6 @@ LOGIN_WINDOW_SECONDS = int(os.getenv("LOGIN_WINDOW_SECONDS", "900"))
 LOGIN_LOCK_SECONDS = int(os.getenv("LOGIN_LOCK_SECONDS", "900"))
 # 与 AI Workbench 共用时，用于校验其发起的短时单点登录令牌；留空即不启用。
 AI_SUITE_SSO_SECRET = os.getenv("AI_SUITE_SSO_SECRET", "").strip()
-# 统一入口地址；通过 Workbench 登录 AI HUB 后用于返回统一工作台。
-AI_WORKBENCH_URL = os.getenv("AI_WORKBENCH_URL", "").strip().rstrip("/")
 
 
 def _positive_int_env(name, default):

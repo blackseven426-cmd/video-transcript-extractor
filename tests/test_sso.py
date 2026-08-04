@@ -29,32 +29,13 @@ class WorkbenchSsoTests(unittest.TestCase):
             "v": 1, "aud": "ai-hub", "sub": "user-member", "username": "member",
             "role": "普通成员", "iat": now, "exp": now + 60,
         })
-        with patch.object(sso_routes, "AI_SUITE_SSO_SECRET", secret), \
-                patch.object(sso_routes, "AI_WORKBENCH_URL", "http://172.16.10.18:5696"), \
-                patch.object(sso_routes, "add_security_event"):
+        with patch.object(sso_routes, "AI_SUITE_SSO_SECRET", secret), patch.object(sso_routes, "add_security_event"):
             response = self.client.post("/sso/login", data={"token": token})
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.headers["Location"], "/")
         with self.client.session_transaction() as session:
             self.assertEqual(session["user"], "workbench_user-member")
             self.assertEqual(session["role"], "internal")
-            self.assertEqual(session["workbench_url"], "http://172.16.10.18:5696")
-
-        response = self.client.get("/workbench")
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(response.headers["Location"], "http://172.16.10.18:5696")
-
-        response = self.client.post("/logout")
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(response.headers["Location"], "http://172.16.10.18:5696")
-
-    def test_workbench_link_stays_in_hub_for_standalone_login(self):
-        with self.client.session_transaction() as session:
-            session["user"] = "standalone-remix-user"
-            session["role"] = "remix_only"
-        response = self.client.get("/workbench")
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(response.headers["Location"], "/")
 
     def test_expired_or_tampered_token_is_rejected(self):
         secret = "shared-test-secret"
