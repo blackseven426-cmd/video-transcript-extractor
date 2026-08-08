@@ -27,6 +27,48 @@ def _rel_target_path(target):
     return target if target.startswith("xl/") else "xl/" + target
 
 
+def _header_name(value):
+    return re.sub(r"\s+", "", str(value or "")).strip()
+
+
+def _header_column(headers, *names):
+    wanted = {_header_name(name) for name in names}
+    for col, header in headers.items():
+        if _header_name(header) in wanted:
+            return col
+    return ""
+
+
+def detect_excel_source_type(path):
+    """按首行表头识别批量素材表；无法识别时保持旧版内网直链表。"""
+    with zipfile.ZipFile(path) as zf:
+        shared = []
+        if "xl/sharedStrings.xml" in zf.namelist():
+            with zf.open("xl/sharedStrings.xml") as f:
+                for si in ET.parse(f).findall(".//ss:si", NS):
+                    shared.append("".join(t.text or "" for t in si.findall(".//ss:t", NS)))
+        for sheet_file in sorted(
+            name for name in zf.namelist()
+            if name.startswith("xl/worksheets/sheet") and "_rels" not in name
+        ):
+            with zf.open(sheet_file) as f:
+                root = ET.parse(f).getroot()
+            first_row = root.find(".//ss:sheetData/ss:row", NS)
+            if first_row is None:
+                continue
+            headers = {
+                _header_name(_cell_value(cell, shared))
+                for cell in first_row.findall("ss:c", NS)
+                if _cell_value(cell, shared)
+            }
+            if ({"素材标题", "链接"} <= headers
+                    or {"投放平台", "推广品牌"} <= headers):
+                return "feigua"
+            if "抖音链接" in headers or ({"标题", "关键词"} <= headers):
+                return "douyin"
+    return "direct"
+
+
 def parse_excel_fast(path, limit, date_from="", date_to=""):
     df = date_from or "0000-00-00"
     dt = date_to or "9999-99-99"
@@ -147,20 +189,49 @@ def parse_douyin_excel(path, limit, sheets_filter=None):
             for h in root.findall(".//ss:hyperlinks/ss:hyperlink", NS):
                 rid = h.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id", "")
                 hl[h.get("ref", "")] = rid2url.get(rid, "")
+            headers = {}
             for row_el in root.findall(".//ss:sheetData/ss:row", NS):
                 r_idx = int(row_el.get("r", 0))
-                if r_idx == 1:
-                    continue
-                if len(items) >= limit:
-                    break
                 cells = {}
                 for c in row_el.findall("ss:c", NS):
                     col = "".join(ch for ch in c.get("r", "") if ch.isalpha())
                     cells[col] = _cell_value(c, shared)
-                url = hl.get(f"B{r_idx}", "") or cells.get("B", "")
-                if url:
-                    items.append({"url": url, "title": cells.get("A", ""),
-                                  "keyword": cells.get("C", ""), "product": product_name})
+                if r_idx == 1:
+                    headers = {col: _header_name(value) for col, value in cells.items()}
+                    continue
+                if len(items) >= limit:
+                    break
+                url_col = _header_column(headers, "抖音链接", "链接", "视频链接", "素材链接") or "B"
+                title_col = _header_column(headers, "标题", "素材标题") or "A"
+                keyword_col = _header_column(headers, "关键词", "视频标签") or "C"
+                brand_col = _header_column(headers, "推广品牌", "品牌")
+                product_col = _header_column(headers, "推广商品", "产品")
+                url = (hl.get(f"{url_col}{r_idx}", "") or cells.get(url_col, "")).strip()
+                if not url or not re.search(r"https?://", url, re.I):
+                    continue
+                original = {
+                    header: cells.get(col, "")
+                    for col, header in headers.items()
+                    if header
+                }
+                product = cells.get(product_col, "") if product_col else product_name
+                brand = cells.get(brand_col, "") if brand_col else ""
+                metadata_names = (
+                    "排名", "发布时间", "时长", "跑量分", "预估曝光", "互动量",
+                    "点赞", "评论", "分享", "收藏", "预估完播率", "预估5s完播率",
+                    "互动率", "投放平台", "投放类型", "推广品类",
+                )
+                metadata = {name: original.get(name, "") for name in metadata_names}
+                if brand:
+                    metadata["品牌"] = brand
+                items.append({
+                    "url": url,
+                    "title": cells.get(title_col, ""),
+                    "keyword": cells.get(keyword_col, ""),
+                    "product": product,
+                    "brand": brand,
+                    "metadata": metadata,
+                })
     return items
 
 
@@ -248,57 +319,7 @@ def count_ygj(path):
 
 
 def count_douyin(path, sheets_filter=None):
-    sheets_set = set(sheets_filter) if sheets_filter else None
-    n = 0
-    with zipfile.ZipFile(path) as zf:
-        shared = []
-        if "xl/sharedStrings.xml" in zf.namelist():
-            with zf.open("xl/sharedStrings.xml") as f:
-                for si in ET.parse(f).findall(".//ss:si", NS):
-                    shared.append("".join(t.text or "" for t in si.findall(".//ss:t", NS)))
-        rid_to_file = {}
-        if "xl/_rels/workbook.xml.rels" in zf.namelist():
-            with zf.open("xl/_rels/workbook.xml.rels") as f:
-                for r in ET.parse(f).getroot():
-                    target = r.get("Target", "")
-                    rid_to_file[r.get("Id", "")] = _rel_target_path(target)
-        file_to_name = {}
-        if "xl/workbook.xml" in zf.namelist():
-            WB_NS = {"ss": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
-                     "r":  "http://schemas.openxmlformats.org/officeDocument/2006/relationships"}
-            with zf.open("xl/workbook.xml") as f:
-                for sh in ET.parse(f).findall(".//ss:sheet", WB_NS):
-                    rid = sh.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id", "")
-                    name = sh.get("name", "")
-                    fp = rid_to_file.get(rid, "")
-                    if fp:
-                        file_to_name[fp] = name
-        for sf in zf.namelist():
-            if not (sf.startswith("xl/worksheets/sheet") and "_rels" not in sf):
-                continue
-            if sheets_set:
-                sheet_name = file_to_name.get(sf, "")
-                if sheet_name not in sheets_set:
-                    continue
-            with zf.open(sf) as f:
-                root = ET.parse(f).getroot()
-            link_rows = set()
-            for h in root.findall(".//ss:hyperlinks/ss:hyperlink", NS):
-                if "".join(ch for ch in h.get("ref", "") if ch.isalpha()) == "B":
-                    link_rows.add(int("".join(ch for ch in h.get("ref", "") if ch.isdigit()) or "0"))
-            for row_el in root.findall(".//ss:sheetData/ss:row", NS):
-                r_idx = int(row_el.get("r", 0))
-                if r_idx == 1:
-                    continue
-                if r_idx in link_rows:
-                    n += 1
-                    continue
-                for c in row_el.findall("ss:c", NS):
-                    if "".join(ch for ch in c.get("r", "") if ch.isalpha()) == "B":
-                        if _cell_value(c, shared).strip():
-                            n += 1
-                        break
-    return n
+    return len(parse_douyin_excel(path, 1000000, sheets_filter=sheets_filter))
 
 
 def get_sheet_names(path):

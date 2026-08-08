@@ -48,7 +48,8 @@ def _hot_training_line(sentence, field, text=""):
 def start_structure():
     if not DEEPSEEK_KEY:
         return jsonify({"error": "服务器未启用 DeepSeek，文案结构化不可用"}), 400
-    config = request.json
+    config = request.json or {}
+    input_path = _clean_path(config.get("excel_path", ""))
     for jid, j in _jobs.items():
         if j.get("status") == "running" and j.get("type") == "structure":
             return jsonify({"error": "已有结构化任务在运行，请先停止或等它跑完", "running_job": jid}), 409
@@ -57,8 +58,11 @@ def start_structure():
     job_id = str(uuid.uuid4())
     with db_conn() as conn:
         conn.execute(
-            "INSERT INTO tasks(id,user,type,title,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
-            (job_id, session["user"], "structure", "文案结构化", "running", _now(), _now()),
+            "INSERT INTO tasks(id,user,type,title,status,created_at,updated_at,input_path,job_dir) VALUES(?,?,?,?,?,?,?,?,?)",
+            (
+                job_id, session["user"], "structure", "文案结构化", "running", _now(), _now(),
+                input_path, os.path.dirname(input_path) if input_path else "",
+            ),
         )
     _jobs[job_id] = {"queue": queue.Queue(), "results": [], "status": "running", "stop": False, "paused": False, "lock": threading.Lock(), "type": "structure", "user": session["user"]}
     threading.Thread(target=run_structure, args=(job_id, config), daemon=True).start()

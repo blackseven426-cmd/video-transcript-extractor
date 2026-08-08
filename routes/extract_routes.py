@@ -1,5 +1,6 @@
 import os
 import json
+import re
 import uuid
 import queue
 import shutil
@@ -28,7 +29,6 @@ def _job_dir(job_id):
 
 
 def _sanitize_dirname(name):
-    import re
     s = re.sub(r'[\\/:*?"<>|]', "_", str(name or "")).strip()
     return s[:80] or "任务"
 
@@ -57,6 +57,28 @@ def _copy_input_to_jobdir(job_dir, path):
     if os.path.abspath(src) != os.path.abspath(dst):
         shutil.copy2(src, dst)
     return dst
+
+
+def _copy_local_inputs_to_jobdir(job_dir, files):
+    allowed = {".mp4", ".mov", ".m4v", ".webm"}
+    source_dir = os.path.join(job_dir, "source_videos")
+    os.makedirs(source_dir, exist_ok=True)
+    copied = []
+    for index, item in enumerate(files or [], 1):
+        src = _clean_path(item.get("path") if isinstance(item, dict) else item)
+        original_name = os.path.basename(
+            (item.get("name") if isinstance(item, dict) else "") or src
+        )
+        extension = os.path.splitext(src)[1].lower()
+        if not src or not os.path.isfile(src) or extension not in allowed:
+            continue
+        safe_name = _sanitize_dirname(os.path.splitext(original_name)[0]) + extension
+        dst = os.path.join(source_dir, f"{index:04d}_{safe_name}")
+        shutil.copy2(src, dst)
+        copied.append({"path": dst, "name": original_name})
+    if not copied:
+        raise FileNotFoundError("没有找到可处理的本地视频")
+    return copied
 
 
 def _folder_size(path):
@@ -124,16 +146,41 @@ def serve_web(filename):
 def start():
     config = request.json or {}
     job_id = str(uuid.uuid4())
-    src_excel = _clean_path(config.get("excel_path", ""))
-    if not src_excel or not os.path.exists(src_excel):
-        return jsonify({"error": "Excel 文件不存在"}), 400
-    job_dir = _make_readable_jobdir(src_excel)
+    source_type = config.get("source_type", "direct")
     try:
-        input_path = _copy_input_to_jobdir(job_dir, config.get("excel_path", ""))
+        if source_type == "douyin_links":
+            urls = []
+            for value in config.get("douyin_urls") or []:
+                match = re.search(r"https?://[^\s]+", str(value or ""))
+                if match and "douyin.com" in match.group(0).lower():
+                    url = match.group(0).rstrip("，。,.）)")
+                    if url not in urls:
+                        urls.append(url)
+            if not urls:
+                return jsonify({"error": "没有识别到有效的抖音链接"}), 400
+            job_dir = _make_readable_jobdir("抖音链接")
+            input_path = os.path.join(job_dir, "input_links.json")
+            with open(input_path, "w", encoding="utf-8") as handle:
+                json.dump(urls, handle, ensure_ascii=False, indent=2)
+            config["douyin_urls"] = urls
+            title = f"抖音链接_{len(urls)}条"
+        elif source_type == "local":
+            local_files = config.get("local_files") or []
+            label = (local_files[0].get("name") if local_files and isinstance(local_files[0], dict) else "本地视频")
+            job_dir = _make_readable_jobdir(label)
+            config["local_files"] = _copy_local_inputs_to_jobdir(job_dir, local_files)
+            input_path = os.path.join(job_dir, "source_videos")
+            title = f"本地视频_{len(config['local_files'])}条"
+        else:
+            src_excel = _clean_path(config.get("excel_path", ""))
+            if not src_excel or not os.path.exists(src_excel):
+                return jsonify({"error": "Excel 文件不存在"}), 400
+            job_dir = _make_readable_jobdir(src_excel)
+            input_path = _copy_input_to_jobdir(job_dir, src_excel)
+            config["excel_path"] = input_path
+            title = os.path.basename(input_path)
     except Exception as e:
         return jsonify({"error": str(e)}), 400
-    config["excel_path"] = input_path
-    title = os.path.basename(input_path)
     config["out_dir"] = job_dir
     with db_conn() as conn:
         conn.execute("""
@@ -141,7 +188,7 @@ def start():
             VALUES(?,?,?,?,?,?,?,?,?,?)
         """, (job_id, session["user"], "extract", title, config.get("source_type", ""), "queued", _now(), _now(), input_path, job_dir))
     _jobs[job_id] = {
-        "id": job_id, "queue": queue.Queue(), "results": [], "status": "queued",
+        "id": job_id, "queue": queue.Queue(), "results": [], "media_records": [], "status": "queued",
         "stop": False, "paused": False, "lock": threading.Lock(), "type": "extract",
         "config": config, "user": session["user"],
     }
@@ -298,7 +345,7 @@ def download_artifact():
 
 @extract_bp.route("/app_config")
 def app_config():
-    from config import DEFAULT_EXCEL, DEFAULT_OUTDIR, DOUYIN_COOKIE_PATH, YGJ_TOKEN, SCRIPT_GEN_KEY
+    from config import DEFAULT_EXCEL, DEFAULT_OUTDIR, DOUYIN_COOKIE_PATH, YGJ_TOKEN, SCRIPT_GEN_KEY, KIMI_API_KEY, KIMI_VISION_MODEL
     from routes.cookie_routes import COOKIE_FILE
     browser_cookie = os.path.exists(COOKIE_FILE) and os.path.getsize(COOKIE_FILE) > 0
     return jsonify({
@@ -306,6 +353,8 @@ def app_config():
         "default_outdir": DEFAULT_OUTDIR,
         "deepseek_enabled": bool(DEEPSEEK_KEY),
         "script_gen_enabled": bool(SCRIPT_GEN_KEY),
+        "kimi_visual_enabled": bool(KIMI_API_KEY),
+        "kimi_visual_model": KIMI_VISION_MODEL,
         "has_server_cookie": bool(DOUYIN_COOKIE_PATH),
         "has_browser_cookie": browser_cookie,
         "has_ygj_token": bool(YGJ_TOKEN),

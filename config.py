@@ -15,6 +15,11 @@ DEEPSEEK_PROXIES = {"http": DEEPSEEK_PROXY, "https": DEEPSEEK_PROXY} if DEEPSEEK
 SCRIPT_GEN_KEY = os.getenv("SCRIPT_GEN_API_KEY", "").strip() or DEEPSEEK_KEY
 SCRIPT_GEN_MODEL = os.getenv("SCRIPT_GEN_MODEL", "deepseek-v4-pro")
 
+# 文案工作台画面审核：文字仍由 DeepSeek 处理，视觉初筛单独使用 Kimi K2.6。
+KIMI_API_KEY = (os.getenv("KIMI_API_KEY") or os.getenv("MOONSHOT_API_KEY", "")).strip()
+KIMI_API_BASE = os.getenv("KIMI_API_BASE", "https://api.moonshot.cn/v1").strip()
+KIMI_VISION_MODEL = os.getenv("KIMI_VISION_MODEL", "kimi-k2.6").strip() or "kimi-k2.6"
+
 UPLOAD_DIR = os.getenv("UPLOAD_DIR", os.path.join(BASE_DIR, "uploads"))
 DEFAULT_EXCEL = os.getenv("DEFAULT_EXCEL", "")
 DEFAULT_OUTDIR = os.getenv("DEFAULT_OUTDIR", os.path.join(UPLOAD_DIR, "outputs"))
@@ -49,6 +54,8 @@ REMIX_VIDEO_ENCODER = os.getenv("REMIX_VIDEO_ENCODER", "auto").strip().lower()
 REMIX_RENDER_WORKERS = _positive_int_env("REMIX_RENDER_WORKERS", 3)
 REMIX_PREVIEW_WORKERS = _positive_int_env("REMIX_PREVIEW_WORKERS", 2)
 REMIX_SPLIT_WORKERS = _positive_int_env("REMIX_SPLIT_WORKERS", 2)
+VISUAL_REVIEW_WORKERS = _positive_int_env("VISUAL_REVIEW_WORKERS", 2)
+VISUAL_REVIEW_KEEP_MEDIA = os.getenv("VISUAL_REVIEW_KEEP_MEDIA", "1").strip().lower() in ("1", "true", "yes", "on")
 USERS_FILE = os.getenv("PLATFORM_USERS_FILE", os.path.join(BASE_DIR, "platform_users.json"))
 PRODUCT_PROFILES_FILE = os.getenv("PRODUCT_PROFILES_FILE", os.path.join(BASE_DIR, "data", "product_profiles.json"))
 

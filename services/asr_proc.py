@@ -3,12 +3,14 @@ import re
 import sys
 import time
 import random
+import shutil
+import uuid
 import urllib.request
 import urllib.parse
 
 import requests as _req
 
-from config import BASE_DIR, DEEPSEEK_KEY, DEEPSEEK_MODEL, DEEPSEEK_PROXIES
+from config import BASE_DIR, DEEPSEEK_KEY, DEEPSEEK_MODEL, DEEPSEEK_PROXIES, VISUAL_REVIEW_KEEP_MEDIA
 from db import update_task
 from services.video import download_douyin
 
@@ -82,6 +84,17 @@ def process_one(item, idx, total, job, out_dir, punct_mode):
             log(f"下载完成 {os.path.getsize(mp4_path)/1024/1024:.1f}MB  {time.time()-t0:.1f}s")
         else:
             log("抖音下载失败（cookie 可能过期或被风控）", "error")
+    elif source_type == "local":
+        mp4_path = item.get("local_path")
+        raw_name = item.get("title") or os.path.basename(mp4_path or "") or f"video_{idx}.mp4"
+        base_name = re.sub(r'[\\/:*?"<>|]', "_", raw_name)
+        safe_name = os.path.splitext(base_name)[0]
+        mp3_path = os.path.join(out_dir, safe_name + ".mp3")
+        cover_path = os.path.join(covers_dir, safe_name + ".jpg")
+        log(raw_name[:55])
+        if not mp4_path or not os.path.exists(mp4_path):
+            log("本地视频不存在或已被移动", "error")
+            return
     elif source_type == "ygj":
         c_url = item["c_url"]
         video_id = item.get("video_id") or f"row{idx}"
@@ -125,6 +138,7 @@ def process_one(item, idx, total, job, out_dir, punct_mode):
                 return
 
     transcript = ""
+    asr_segments = []
     if mp4_path and os.path.exists(mp4_path):
         if not os.path.exists(mp3_path):
             os.system(f'ffmpeg -i "{mp4_path}" -vn -ar 16000 -ac 1 -ab 128k "{mp3_path}" -y -loglevel quiet')
@@ -138,6 +152,15 @@ def process_one(item, idx, total, job, out_dir, punct_mode):
             asr = JianYingASR(mp3_path)
             asr.tdid = str(random.randint(1000000000000000, 9999999999999999))
             asr_result = asr.run()
+            asr_segments = [
+                {
+                    "text": str(seg.text or "").strip(),
+                    "start_ms": int(float(seg.start_time)),
+                    "end_ms": int(float(seg.end_time)),
+                }
+                for seg in asr_result
+                if str(seg.text or "").strip()
+            ]
             if punct_mode == "simple":
                 transcript = punct_simple(asr_result)
                 log(f"完成 {len(transcript)} 字（简单标点）{time.time()-t0:.1f}s")
@@ -153,10 +176,26 @@ def process_one(item, idx, total, job, out_dir, punct_mode):
             log(f"识别失败: {e}", "error")
             transcript = ""
 
+    media_id = ""
+    media_relpath = ""
+    if VISUAL_REVIEW_KEEP_MEDIA and mp4_path and os.path.exists(mp4_path) and asr_segments:
+        media_id = uuid.uuid4().hex
+        extension = os.path.splitext(mp4_path)[1].lower()
+        if extension not in {".mp4", ".mov", ".webm", ".m4v"}:
+            extension = ".mp4"
+        media_relpath = os.path.join("review_media", media_id + extension)
+        retained_path = os.path.join(out_dir, media_relpath)
+        os.makedirs(os.path.dirname(retained_path), exist_ok=True)
+        shutil.move(mp4_path, retained_path)
+        mp4_path = None
+
     has_cover = os.path.exists(cover_path)
     cover_url = ("/cover?path=" + urllib.parse.quote(cover_path)) if has_cover else ""
     if source_type == "douyin":
         row = {
+            **(item.get("metadata") or {}),
+            "素材ID":   media_id,
+            "品牌":     item.get("brand", ""),
             "产品":     item.get("product", ""),
             "标题":     item.get("title", ""),
             "抖音链接": item["url"],
@@ -165,8 +204,21 @@ def process_one(item, idx, total, job, out_dir, punct_mode):
             "封面":     cover_path if has_cover else "",
             "cover_url": cover_url,
         }
+    elif source_type == "local":
+        row = {
+            "素材ID":   media_id,
+            "品牌":     "",
+            "产品":     "",
+            "标题":     item.get("title", ""),
+            "抖音链接": "",
+            "关键词":   "",
+            "文案":     transcript,
+            "封面":     cover_path if has_cover else "",
+            "cover_url": cover_url,
+        }
     elif source_type == "ygj":
         row = {
+            "素材ID":   media_id,
             "标题":     item.get("title", ""),
             "抖音链接": item.get("detail_url", ""),
             "三级类目": item.get("type_name", ""),
@@ -179,6 +231,7 @@ def process_one(item, idx, total, job, out_dir, punct_mode):
     else:
         cells = item["cells"]
         row = {
+            "素材ID":   media_id,
             "曝光":     cells.get("D", ""),
             "时间":     cells.get("E", ""),
             "三级类目": cells.get("F", ""),
@@ -191,6 +244,23 @@ def process_one(item, idx, total, job, out_dir, punct_mode):
         }
     with job["lock"]:
         job["results"].append(row)
+        if media_id:
+            source_url = (
+                item.get("url") if source_type == "douyin"
+                else "" if source_type == "local"
+                else item.get("detail_url") if source_type == "ygj"
+                else item.get("b_url")
+            ) or ""
+            job.setdefault("media_records", []).append({
+                "media_id": media_id,
+                "row_order": idx,
+                "source_type": source_type,
+                "source_url": source_url,
+                "title": row.get("标题") or source_url or f"视频 {idx}",
+                "media_relpath": media_relpath.replace("\\", "/"),
+                "transcript": transcript,
+                "asr_segments": asr_segments,
+            })
         done = len(job["results"])
     update_task(job.get("id", ""), done=done)
     q.put({"type": "result", "row": row, "current": done})

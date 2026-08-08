@@ -12,15 +12,19 @@ let paused = false;
 let _analysis_done = false;
 let lastAnalysis = null;
 let struJobId = null, struEs = null, struCount = 0, struTotal = 0;
+let hasKimiVisual = false, kimiVisualModel = 'kimi-k2.6';
+let visualReviewJobId = null, visualReviewEs = null, visualReviewItems = [];
+let visualReviewSelectedId = null, visualReviewTypeLabels = {};
+let extractInputMode = 'links', localVideoFiles = [];
 
 const VIEW_TITLES = {
   home: '首页', extract: '文案提取', tasks: '我的任务', users: '系统管理',
-  analyze: '文案分析', structure: '文案结构化', script: '脚本生成',
+  analyze: '文案分析', structure: '文案结构化', 'visual-review': 'AI 画面审核', script: '脚本生成',
   mix: '混剪工作台', artifacts: '产物中心',
 };
 const VIEW_SUBTITLES = {
   home: '概览与快捷入口', extract: '上传视频数据并批量提取文案', analyze: '识别高频话术与内容趋势',
-  structure: '将文案拆解为可复用结构', script: '文案生产流程的最终步骤', mix: '独立管理结构、片段、音轨与组合方案',
+  structure: '将文案拆解为可复用结构', 'visual-review': '只人工复核 AI 疑似画面', script: '文案生产流程的最终步骤', mix: '独立管理结构、片段、音轨与组合方案',
   tasks: '查看全部后台任务状态', artifacts: '集中管理生成产物', users: '账号与系统设置',
 };
 let currentViewName = 'home';
@@ -32,6 +36,8 @@ window.addEventListener('DOMContentLoaded', async () => {
     hasServerCookie = cfg.has_server_cookie;
     hasBrowserCookie = !!cfg.has_browser_cookie;
     hasYgjToken = !!cfg.has_ygj_token;
+    hasKimiVisual = !!cfg.kimi_visual_enabled;
+    kimiVisualModel = cfg.kimi_visual_model || 'kimi-k2.6';
     document.getElementById('user-label').textContent = cfg.current_user;
     document.getElementById('sidebar-user-label').textContent = cfg.current_user || '用户';
     document.getElementById('home-user-name').textContent = cfg.current_user || '创作者';
@@ -61,6 +67,16 @@ window.addEventListener('DOMContentLoaded', async () => {
       opt.value = 'ai'; opt.textContent = 'AI 标点（DeepSeek）';
       pm.appendChild(opt);
     }
+    const visualButton = document.getElementById('btn-visual-review');
+    if (visualButton && !hasKimiVisual) {
+      visualButton.disabled = true;
+      document.getElementById('visual-review-status').textContent = '服务器未配置 KIMI_API_KEY 或 MOONSHOT_API_KEY。';
+    }
+    const savedVisualReview = localStorage.getItem('visualReviewJobId');
+    if (savedVisualReview) {
+      visualReviewJobId = savedVisualReview;
+      loadVisualReview().catch(() => localStorage.removeItem('visualReviewJobId'));
+    }
     if (hasBrowserCookie || cfg.has_server_cookie) {
       document.getElementById('cookie-hint').textContent = '（Cookie 已配置）';
     } else {
@@ -76,7 +92,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('cookie-hint').textContent = '（Cookie 已配置）';
   });
 
-  onSourceTypeChange();
+  setExtractInputMode('links');
   detectTotal();
   switchView(location.hash === '#mix' ? 'mix' : 'home');
 
@@ -117,7 +133,7 @@ window.addEventListener('DOMContentLoaded', async () => {
 });
 
 function loadExcelSheets(path) {
-  const isDy = document.getElementById('source-type').value === 'douyin';
+  const isDy = ['douyin','feigua'].includes(document.getElementById('source-type').value);
   if (!isDy || !path) { document.getElementById('sheet-select-wrap').style.display = 'none'; return; }
   fetch('/excel_sheets', { method: 'POST', headers: {'Content-Type':'application/json'},
                            body: JSON.stringify({ excel_path: path }) })
@@ -142,12 +158,33 @@ function sheetSelectAll(checked) {
   document.querySelectorAll('.sheet-cb').forEach(cb => cb.checked = checked);
   detectTotal();
 }
+function parseDouyinLinks(value) {
+  const matches = String(value || '').match(/https?:\/\/[^\s]+/g) || [];
+  return [...new Set(matches.map(value => value.replace(/[，。,.）)]+$/, '')).filter(value => /douyin\.com/i.test(value)))];
+}
+function updateDirectLinkCount() {
+  const links = parseDouyinLinks(document.getElementById('douyin-links').value);
+  totalVideos = links.length;
+  document.getElementById('douyin-links-status').textContent = links.length ? `已识别 ${links.length} 条抖音链接` : '等待粘贴链接';
+  document.getElementById('limit').value = links.length || '';
+}
+function setExtractInputMode(mode) {
+  extractInputMode = mode;
+  document.querySelectorAll('.extract-source-card').forEach(card => card.classList.toggle('active', card.dataset.sourceMode === mode));
+  document.getElementById('douyin-links-row').style.display = mode === 'links' ? '' : 'none';
+  document.getElementById('local-video-row').style.display = mode === 'local' ? '' : 'none';
+  document.getElementById('spreadsheet-format-row').style.display = mode === 'spreadsheet' ? '' : 'none';
+  document.getElementById('excel-source-row').style.display = mode === 'spreadsheet' ? '' : 'none';
+  onSourceTypeChange();
+  detectTotal();
+}
 function onSourceTypeChange() {
   const t = document.getElementById('source-type').value;
-  document.getElementById('cookie-row').style.display = (t === 'douyin') ? '' : 'none';
-  document.getElementById('ygj-token-row').style.display = (t === 'ygj') ? '' : 'none';
-  document.querySelectorAll('.date-filter').forEach(e => e.style.display = (t === 'douyin' || t === 'ygj') ? 'none' : '');
-  if (t === 'douyin') {
+  const needsCookie = extractInputMode === 'links' || (extractInputMode === 'spreadsheet' && ['auto','douyin','feigua'].includes(t));
+  document.getElementById('cookie-row').style.display = needsCookie ? '' : 'none';
+  document.getElementById('ygj-token-row').style.display = (extractInputMode === 'spreadsheet' && t === 'ygj') ? '' : 'none';
+  document.querySelectorAll('.date-filter').forEach(e => e.style.display = (extractInputMode === 'spreadsheet' && t === 'direct') ? '' : 'none');
+  if (extractInputMode === 'spreadsheet' && ['douyin','feigua'].includes(t)) {
     loadExcelSheets(excelPathReal);
   } else {
     document.getElementById('sheet-select-wrap').style.display = 'none';
@@ -155,8 +192,19 @@ function onSourceTypeChange() {
   detectTotal();
 }
 function detectTotal() {
-  const path = excelPathReal;
   const hint = document.getElementById('total-hint');
+  if (extractInputMode === 'links') {
+    updateDirectLinkCount();
+    hint.textContent = totalVideos ? `（已识别 ${totalVideos} 条）` : '';
+    return;
+  }
+  if (extractInputMode === 'local') {
+    totalVideos = localVideoFiles.length;
+    hint.textContent = totalVideos ? `（已上传 ${totalVideos} 条）` : '';
+    if (totalVideos) document.getElementById('limit').value = totalVideos;
+    return;
+  }
+  const path = excelPathReal;
   if (!path) { hint.textContent = ''; return; }
   const st = document.getElementById('source-type').value;
   const df = document.getElementById('date-from').value;
@@ -200,10 +248,12 @@ function fillTotal() {
 }
 
 // ── 视图切换 ──
-const ALL_VIEWS = ['home','extract','tasks','users','analyze','structure','script','mix','artifacts'];
+const ALL_VIEWS = ['home','extract','tasks','users','analyze','structure','visual-review','script','mix','artifacts'];
 const PIPE_VIEWS = ['extract','analyze','structure','script'];
 
 function switchView(v) {
+  const mainWrap = document.querySelector('.main-wrap');
+  if (mainWrap) mainWrap.classList.toggle('visual-review-mode', v === 'visual-review');
   const title = document.getElementById('page-title');
   if (title) title.textContent = VIEW_TITLES[v] || '';
   const subtitle = document.getElementById('page-subtitle');
@@ -212,7 +262,7 @@ function switchView(v) {
   const isPipe = PIPE_VIEWS.includes(v);
   const workspace = document.getElementById('workspace');
   const artifactPanel = document.getElementById('artifact-panel');
-  const standalone = ['home', 'tasks', 'users', 'mix', 'artifacts'];
+  const standalone = ['home', 'tasks', 'users', 'mix', 'artifacts', 'visual-review'];
   standalone.forEach(name => {
     const view = document.getElementById('view-' + name);
     if (view) view.style.display = name === v ? '' : 'none';
@@ -245,6 +295,7 @@ function switchView(v) {
     if (v === 'home') loadHomeDashboard();
     if (v === 'mix' && window.RemixWorkbench) window.RemixWorkbench.open();
     if (v === 'artifacts') renderArtifactCenter();
+    if (v === 'visual-review' && visualReviewJobId) loadVisualReview().catch(() => {});
   }
 
   currentViewName = v;
@@ -324,7 +375,7 @@ function statusText(s) {
   return ({queued:'排队中', running:'处理中', packing:'打包中', stopping:'停止中', done:'已完成', partial:'部分完成', error:'失败'})[s] || s;
 }
 function taskTypeText(type) {
-  return ({extract:'文案提取', structure:'文案结构化', script_gen:'脚本生成', auto_edit:'旧版自动剪辑', remix_final:'混剪成片', split_prepare:'画面拆分预处理', split_export:'画面拆分导出'})[type] || type;
+  return ({extract:'文案提取', structure:'文案结构化', visual_review:'AI 画面审核', script_gen:'脚本生成', auto_edit:'旧版自动剪辑', remix_final:'混剪成片', split_prepare:'画面拆分预处理', split_export:'画面拆分导出'})[type] || type;
 }
 async function openRemixTask(id) {
   try {
@@ -489,6 +540,7 @@ function startStructure() {
         return;
       }
       struJobId = data.job_id;
+      localStorage.setItem('structureJobId', struJobId);
       struEs = new EventSource('/stream/' + struJobId);
       struEs.onmessage = function(e) {
         const msg = JSON.parse(e.data);
@@ -513,6 +565,11 @@ function startStructure() {
           document.getElementById('stru-text').textContent = stopped
             ? `已停止，已保留 ${struCount}/${struTotal} 条结果`
             : `结构化完成，共 ${struCount} 条`;
+          if (hasKimiVisual && !stopped) {
+            document.getElementById('visual-review-status').textContent = `结构化已完成，可使用 ${kimiVisualModel} 开始画面初筛。`;
+            const entryStatus = document.getElementById('visual-review-entry-status');
+            if (entryStatus) entryStatus.textContent = `结构化已完成，可使用 ${kimiVisualModel} 开始画面初筛。`;
+          }
           fetch('/status/' + struJobId).then(r => r.json()).then(d => {
             pipelineMarkDone('structure', d.out_path || null);
           }).catch(() => { pipelineMarkDone('structure', null); });
@@ -587,6 +644,207 @@ function structureTemplate() {
       box.textContent = head + d.text;
     })
     .catch(e => { document.getElementById('btn-stru-tpl').disabled = false; box.textContent = '失败：' + e; });
+}
+
+// ── AI 画面审核 ──
+function vrFormatTime(ms) {
+  const totalMs = Math.max(0, Number(ms) || 0);
+  const min = Math.floor(totalMs / 60000);
+  const sec = Math.floor((totalMs % 60000) / 1000);
+  const milli = Math.floor(totalMs % 1000);
+  return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}.${String(milli).padStart(3, '0')}`;
+}
+
+function openVisualReviewWorkspace() {
+  switchView('visual-review');
+  const model = document.getElementById('visual-review-model-name');
+  if (model) model.textContent = kimiVisualModel;
+  if (visualReviewJobId) loadVisualReview().catch(error => {
+    document.getElementById('visual-review-status').textContent = '读取审核任务失败：' + error.message;
+  });
+}
+
+async function startVisualReview() {
+  if (!struJobId) struJobId = localStorage.getItem('structureJobId');
+  if (!struJobId) { alert('请先完成本次文案结构化'); return; }
+  if (!hasKimiVisual) { alert('服务器未配置 Kimi API Key'); return; }
+  switchView('visual-review');
+  const estimateText = struCount
+    ? `按每条约 7 段预估，本次约 ¥${(struCount * 7 * 0.016).toFixed(2)}～¥${(struCount * 7 * 0.029).toFixed(2)}。`
+    : '开始后会按实际语义段显示费用估算。';
+  if (!confirm(`将调用 ${kimiVisualModel} 审核结构化语义段。\n${estimateText}\n后端会复用缓存，不重复计费。\n\n是否开始？`)) return;
+  const button = document.getElementById('btn-visual-review');
+  button.disabled = true;
+  document.getElementById('visual-review-status').textContent = '正在准备原视频、时间戳和语义段…';
+  try {
+    const response = await fetch('/api/visual-review/start', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({structure_job_id: struJobId}),
+    });
+    const data = await response.json();
+    if (!response.ok || data.error) throw new Error(data.error || '画面审核启动失败');
+    visualReviewJobId = data.job_id;
+    localStorage.setItem('visualReviewJobId', visualReviewJobId);
+    document.getElementById('visual-review-count').textContent = `${data.total || 0} 段`;
+    if (data.status === 'done' || data.status === 'partial') {
+      await loadVisualReview();
+      button.disabled = false;
+      return;
+    }
+    document.getElementById('btn-visual-review-stop').style.display = 'inline-block';
+    document.getElementById('visual-review-status').textContent =
+      `正在使用 ${data.model || kimiVisualModel} 初筛 ${data.total || 0} 段，预计 ¥${data.estimated_cost_min || 0}～¥${data.estimated_cost_max || 0}`;
+    connectVisualReviewStream();
+  } catch (error) {
+    button.disabled = false;
+    document.getElementById('visual-review-status').textContent = '启动失败：' + error.message;
+    alert(error.message);
+  }
+}
+
+function connectVisualReviewStream() {
+  if (!visualReviewJobId) return;
+  if (visualReviewEs) visualReviewEs.close();
+  visualReviewEs = new EventSource('/stream/' + visualReviewJobId);
+  let done = 0, totalCount = 0;
+  visualReviewEs.onmessage = async event => {
+    const message = JSON.parse(event.data);
+    if (message.type === 'total') {
+      totalCount = message.total || 0;
+      document.getElementById('visual-review-count').textContent = `${totalCount} 段`;
+      document.getElementById('visual-review-status').textContent =
+        `Kimi 初筛中 0/${totalCount}，预计 ¥${message.estimated_cost_min || 0}～¥${message.estimated_cost_max || 0}`;
+    } else if (message.type === 'result') {
+      done = message.current || done + 1;
+      document.getElementById('visual-review-status').textContent = `Kimi 初筛中 ${done}/${totalCount}`;
+    } else if (message.type === 'done') {
+      visualReviewEs.close(); visualReviewEs = null;
+      document.getElementById('btn-visual-review').disabled = false;
+      document.getElementById('btn-visual-review-stop').style.display = 'none';
+      await loadVisualReview();
+    }
+  };
+  visualReviewEs.onerror = () => {
+    document.getElementById('visual-review-status').textContent = '进度连接已断开，可点击刷新查看已保存结果。';
+  };
+}
+
+function stopVisualReview() {
+  if (!visualReviewJobId) return;
+  fetch('/stop/' + visualReviewJobId, {method: 'POST'});
+  document.getElementById('visual-review-status').textContent = '正在停止，已完成的审核结果会保留…';
+}
+
+function updateVisualReviewSummary(summary) {
+  summary = summary || {};
+  document.getElementById('visual-review-summary').style.display = 'grid';
+  document.getElementById('vr-total').textContent = summary.total || 0;
+  document.getElementById('vr-auto').textContent = summary.auto_passed || 0;
+  document.getElementById('vr-needs').textContent = summary.needs_review || 0;
+  document.getElementById('vr-reviewed').textContent = summary.reviewed || 0;
+  document.getElementById('vr-pending').textContent = summary.pending || 0;
+  document.getElementById('visual-review-count').textContent = `${summary.pending || 0} 待人工`;
+  const entryCount = document.getElementById('visual-review-entry-count');
+  const entryStatus = document.getElementById('visual-review-entry-status');
+  if (entryCount) entryCount.textContent = `${summary.pending || 0} 待审核`;
+  if (entryStatus) entryStatus.textContent = `自动通过 ${summary.auto_passed || 0} 段，已复核 ${summary.reviewed || 0} 段。`;
+}
+
+async function loadVisualReview() {
+  if (!visualReviewJobId) return;
+  const response = await fetch('/api/visual-review/' + visualReviewJobId);
+  const data = await response.json();
+  if (!response.ok || data.error) throw new Error(data.error || '读取画面审核结果失败');
+  visualReviewItems = data.segments || [];
+  visualReviewTypeLabels = data.ai_type_labels || {};
+  updateVisualReviewSummary(data.summary);
+  const status = data.status === 'running' ? 'AI 初筛仍在运行' : data.status === 'partial' ? '初筛已停止，以下为已保存结果' : 'AI 初筛完成';
+  document.getElementById('visual-review-status').textContent =
+    `${status}：自动通过 ${data.summary?.auto_passed || 0} 段，${data.summary?.pending || 0} 段待人工复核。`;
+  document.getElementById('visual-review-workspace').style.display =
+    data.status !== 'running' && (data.summary?.needs_review || 0) ? 'grid' : 'none';
+  renderVisualReviewQueue();
+  const selected = visualReviewItems.find(item => item.id === visualReviewSelectedId)
+    || visualReviewItems.find(item => !item.human_decision)
+    || visualReviewItems[0];
+  if (selected) selectVisualReview(selected.id);
+}
+
+function renderVisualReviewQueue() {
+  const queue = document.getElementById('visual-review-queue');
+  const sorted = [...visualReviewItems].sort((a, b) => Number(!!a.human_decision) - Number(!!b.human_decision));
+  const pending = sorted.filter(item => !item.human_decision).length;
+  document.getElementById('vr-queue-caption').textContent = `${pending} 条待审核`;
+  if (!sorted.length) {
+    queue.innerHTML = '<div class="visual-review-empty">没有需要人工审核的片段。</div>';
+    return;
+  }
+  queue.innerHTML = sorted.map(item => {
+    const types = (item.ai_types || []).map(type => visualReviewTypeLabels[type] || type).join('、');
+    const reviewed = item.human_decision ? ' reviewed' : '';
+    const active = item.id === visualReviewSelectedId ? ' active' : '';
+    const badge = item.human_decision ? '已复核' : (item.ai_decision === 'uncertain' ? '无法确认' : '疑似 AI');
+    return `<button class="visual-review-queue-item${reviewed}${active}" onclick="selectVisualReview('${item.id}')">
+      <span><b>${escHtml(item.label || '片段')}</b><i>${escHtml(badge)}</i></span>
+      <strong>${escHtml(item.title || '视频')}</strong>
+      <p>${escHtml(item.text || '')}</p>
+      <small>${vrFormatTime(item.start_ms)} — ${vrFormatTime(item.end_ms)}${types ? ' · ' + escHtml(types) : ''}</small>
+    </button>`;
+  }).join('');
+}
+
+function selectVisualReview(segmentId) {
+  const item = visualReviewItems.find(segment => segment.id === segmentId);
+  if (!item) return;
+  visualReviewSelectedId = segmentId;
+  renderVisualReviewQueue();
+  document.querySelector('#visual-review-detail .visual-review-empty').style.display = 'none';
+  document.getElementById('visual-review-detail-body').style.display = '';
+  const video = document.getElementById('visual-review-video');
+  const startSeconds = (Number(item.start_ms) || 0) / 1000;
+  const endSeconds = (Number(item.end_ms) || 0) / 1000;
+  video.src = item.media_url;
+  video.onloadedmetadata = () => { video.currentTime = Math.min(startSeconds, video.duration || startSeconds); };
+  video.ontimeupdate = () => {
+    if (!video.paused && endSeconds > startSeconds && video.currentTime >= endSeconds) video.currentTime = startSeconds;
+  };
+  const contact = document.getElementById('visual-review-contact');
+  contact.style.display = item.contact_sheet_url ? '' : 'none';
+  if (item.contact_sheet_url) contact.src = item.contact_sheet_url;
+  document.getElementById('visual-review-time').textContent = `${vrFormatTime(item.start_ms)} — ${vrFormatTime(item.end_ms)}`;
+  document.getElementById('visual-review-label').textContent = item.label || '片段';
+  document.getElementById('visual-review-title').textContent = item.title || '视频';
+  document.getElementById('visual-review-text').textContent = item.text || '';
+  document.getElementById('visual-review-confidence').textContent = `无 AI 置信度 ${Math.round((item.non_ai_confidence || 0) * 100)}%`;
+  document.getElementById('visual-review-reason').textContent = item.ai_reason || item.review_error || 'Kimi 未提供文字说明';
+  document.getElementById('visual-review-evidence').innerHTML = (item.evidence || []).map(value => `<li>${escHtml(value)}</li>`).join('');
+  document.getElementById('visual-review-types').innerHTML = Object.entries(visualReviewTypeLabels).map(([key, label]) =>
+    `<label><input type="checkbox" value="${key}" ${(item.human_types || []).includes(key) ? 'checked' : ''}><span>${escHtml(label)}</span></label>`
+  ).join('');
+  document.getElementById('visual-review-note').value = item.human_note || '';
+}
+
+async function saveVisualReview(decision) {
+  const item = visualReviewItems.find(segment => segment.id === visualReviewSelectedId);
+  if (!item) return;
+  const types = [...document.querySelectorAll('#visual-review-types input:checked')].map(input => input.value);
+  if (decision === 'confirmed_ai' && !types.length) { alert('确认有 AI 时，请至少选择一种 AI 素材类型'); return; }
+  const response = await fetch(`/api/visual-review/${visualReviewJobId}/segments/${item.id}`, {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      human_decision: decision,
+      human_types: types,
+      human_note: document.getElementById('visual-review-note').value.trim(),
+    }),
+  });
+  const data = await response.json();
+  if (!response.ok || data.error) { alert(data.error || '保存失败'); return; }
+  Object.assign(item, data.segment || {});
+  updateVisualReviewSummary(data.summary);
+  renderVisualReviewQueue();
+  const next = visualReviewItems.find(segment => !segment.human_decision);
+  if (next) selectVisualReview(next.id);
+  else document.getElementById('visual-review-status').textContent = '所有疑似项均已完成人工复核。';
 }
 
 // ── 脚本生成 ──
@@ -1013,10 +1271,12 @@ function uploadExcel(file) {
     .then(d => {
       if (d.path) {
         excelPathReal = d.path;
+        if (d.source_type) document.getElementById('source-type').value = d.source_type;
         dl.textContent = origName;
         drop.classList.add('has-file');
         document.getElementById('date-from').value = '';
         document.getElementById('date-to').value = '';
+        onSourceTypeChange();
         loadExcelSheets(excelPathReal);
         detectTotal();
       } else {
@@ -1027,6 +1287,36 @@ function uploadExcel(file) {
     .catch(() => {
       dl.textContent = '上传失败，点击重试';
       drop.classList.remove('has-file');
+    });
+}
+
+function uploadLocalVideos(files) {
+  const input = document.getElementById('local-video-file');
+  const selected = [...(files || input.files || [])];
+  if (!selected.length) return;
+  const form = new FormData();
+  selected.forEach(file => form.append('files', file));
+  const label = document.getElementById('local-video-label');
+  const status = document.getElementById('local-video-status');
+  const drop = document.getElementById('local-video-drop');
+  label.textContent = `正在上传 ${selected.length} 个视频…`;
+  status.textContent = '上传完成前请勿开始任务';
+  fetch('/upload_local_videos', {method:'POST', body:form})
+    .then(async response => ({ok:response.ok, data:await response.json()}))
+    .then(({ok, data}) => {
+      if (!ok || data.error) throw new Error(data.error || '视频上传失败');
+      localVideoFiles = data.files || [];
+      label.textContent = localVideoFiles.length === 1 ? localVideoFiles[0].name : `已选择 ${localVideoFiles.length} 个视频`;
+      status.textContent = `已上传 ${localVideoFiles.length} 条，可直接开始提取`;
+      drop.classList.add('has-file');
+      detectTotal();
+    })
+    .catch(error => {
+      localVideoFiles = [];
+      label.textContent = '点击或拖拽视频到此处，可多选';
+      status.textContent = error.message;
+      drop.classList.remove('has-file');
+      detectTotal();
     });
 }
 
@@ -1041,6 +1331,16 @@ function uploadExcel(file) {
     const f = e.dataTransfer.files[0];
     if (f && /\.xlsx?$/i.test(f.name)) uploadExcel(f);
   });
+  const localDrop = document.getElementById('local-video-drop');
+  if (localDrop) {
+    localDrop.addEventListener('dragover', e => { e.preventDefault(); localDrop.classList.add('drag-over'); });
+    localDrop.addEventListener('dragleave', () => localDrop.classList.remove('drag-over'));
+    localDrop.addEventListener('drop', e => {
+      e.preventDefault();
+      localDrop.classList.remove('drag-over');
+      uploadLocalVideos(e.dataTransfer.files);
+    });
+  }
   const ckDrop = document.getElementById('cookie-drop');
   if (ckDrop) {
     ckDrop.addEventListener('dragover', e => { e.preventDefault(); ckDrop.classList.add('drag-over'); });
@@ -1089,6 +1389,12 @@ function uploadExcel(file) {
 function startJob() {
   const selSheets = [...document.querySelectorAll('.sheet-cb:checked')].map(cb => cb.value);
   const allSheets = [...document.querySelectorAll('.sheet-cb')].map(cb => cb.value);
+  const directLinks = parseDouyinLinks(document.getElementById('douyin-links').value);
+  const sourceType = extractInputMode === 'links'
+    ? 'douyin_links'
+    : extractInputMode === 'local'
+      ? 'local'
+      : document.getElementById('source-type').value;
   const config = {
     excel_path: excelPathReal,
     out_dir:    document.getElementById('out-dir').value.trim(),
@@ -1097,14 +1403,19 @@ function startJob() {
     concurrency: document.getElementById('concurrency').value,
     date_from:  document.getElementById('date-from').value,
     date_to:    document.getElementById('date-to').value,
-    source_type: document.getElementById('source-type').value,
+    source_type: sourceType,
+    douyin_urls: directLinks,
+    local_files: localVideoFiles,
     cookie_path: '',
     ygj_token: document.getElementById('ygj-token').value.trim(),
     sheets_filter: (selSheets.length > 0 && selSheets.length < allSheets.length) ? selSheets : [],
   };
-  if (!config.excel_path) { alert('请填写 Excel 路径'); return; }
+  if (extractInputMode === 'links' && !directLinks.length) { alert('请先粘贴有效的抖音链接'); return; }
+  if (extractInputMode === 'local' && !localVideoFiles.length) { alert('请先上传本地视频'); return; }
+  if (extractInputMode === 'spreadsheet' && !config.excel_path) { alert('请先上传 Excel 表格'); return; }
+  if (config.source_type === 'auto') { alert('请重新上传表格，让系统完成格式识别'); return; }
   if (!config.limit || config.limit < 1) { alert('请填写处理条数'); return; }
-  if (config.source_type === 'douyin' && !hasServerCookie && !hasBrowserCookie) {
+  if (['douyin','douyin_links','feigua'].includes(config.source_type) && !hasServerCookie && !hasBrowserCookie) {
     alert('抖音模式需要 Cookie，请先在上方粘贴并保存');
     return;
   }
@@ -1417,7 +1728,7 @@ function cancelAutoContinue() {
 
 // ── 产物库 ──
 const ARTIFACT_KEY = 'aihub_artifacts';
-const STEP_LABELS = { extract: '文案提取', analyze: '文案分析', structure: '结构化', script: '脚本生成', remix_final: '混剪成片', split_prepare: '画面拆分预处理', split_export: '画面拆分导出' };
+const STEP_LABELS = { extract: '文案提取', analyze: '文案分析', structure: '结构化', visual_review: 'AI 画面审核', script: '脚本生成', remix_final: '混剪成片', split_prepare: '画面拆分预处理', split_export: '画面拆分导出' };
 
 function loadArtifacts() {
   try { return JSON.parse(localStorage.getItem(ARTIFACT_KEY)) || []; }

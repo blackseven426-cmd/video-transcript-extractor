@@ -13,6 +13,7 @@ from services.excel_parser import _clean_path, parse_excel_fast, parse_douyin_ex
 from services.video import make_f2_config
 from services.ygj_video import extract_ygj_video_id, fetch_ygj_detail
 from services.asr_proc import process_one
+from services.visual_review import write_source_manifest
 
 
 def _safe_sheet_title(name, used):
@@ -43,6 +44,9 @@ def _write_extract_sheet(ws, rows, cols):
             cell.style = "Hyperlink"
     beautify_worksheet(ws)
     ws.auto_filter.ref = ws.dimensions
+    if "素材ID" in cols:
+        media_col = openpyxl.utils.get_column_letter(cols.index("素材ID") + 1)
+        ws.column_dimensions[media_col].hidden = True
 
 
 def run_extraction(job_id, config):
@@ -64,7 +68,7 @@ def run_extraction(job_id, config):
         os.makedirs(out_dir, exist_ok=True)
         os.makedirs(os.path.join(out_dir, "covers"), exist_ok=True)
         source_type = config.get("source_type", "direct")
-        if source_type == "douyin":
+        if source_type in {"douyin", "douyin_links", "feigua"}:
             from services.video import _read_browser_cookie
             cookie_path = (config.get("cookie_path", "") or DOUYIN_COOKIE_PATH).strip()
             has_browser_cookie = bool(_read_browser_cookie())
@@ -72,18 +76,39 @@ def run_extraction(job_id, config):
                 log("抖音模式需要有效的 cookie（请安装浏览器插件或配置 cookie 文件）", "error")
                 job["status"] = "error"; q.put({"type": "done"}); return
             f2cfg = make_f2_config(cookie_path or "", out_dir)
-            sheets_filter = config.get("sheets_filter") or None
-            sf_desc = f"，sheet：{'/'.join(sheets_filter)}" if sheets_filter else ""
-            log(f"解析抖音表，读取 {limit} 条{sf_desc}...")
             items = []
             seen_urls = set()
-            for it in parse_douyin_excel(excel_path, limit, sheets_filter=sheets_filter):
+            if source_type == "douyin_links":
+                parsed_items = [
+                    {"url": url, "title": "", "keyword": "", "product": "文案", "metadata": {}}
+                    for url in (config.get("douyin_urls") or [])[:limit]
+                ]
+                log(f"读取直接粘贴的抖音链接，共 {len(parsed_items)} 条...")
+            else:
+                sheets_filter = config.get("sheets_filter") or None
+                sf_desc = f"，sheet：{'/'.join(sheets_filter)}" if sheets_filter else ""
+                label = "飞瓜易投表" if source_type == "feigua" else "抖音表"
+                log(f"解析{label}，读取 {limit} 条{sf_desc}...")
+                parsed_items = parse_douyin_excel(excel_path, limit, sheets_filter=sheets_filter)
+            for it in parsed_items:
                 if it["url"] in seen_urls:
                     continue
                 seen_urls.add(it["url"])
                 items.append({"source_type": "douyin", "url": it["url"],
                               "title": it["title"], "keyword": it["keyword"],
-                              "product": it.get("product", ""), "f2cfg": f2cfg})
+                              "product": it.get("product", ""), "brand": it.get("brand", ""),
+                              "metadata": it.get("metadata", {}), "f2cfg": f2cfg})
+        elif source_type == "local":
+            items = [
+                {
+                    "source_type": "local",
+                    "local_path": entry.get("path", ""),
+                    "title": entry.get("name", "") or os.path.basename(entry.get("path", "")),
+                }
+                for entry in (config.get("local_files") or [])[:limit]
+                if entry.get("path")
+            ]
+            log(f"读取本地视频，共 {len(items)} 条...")
         elif source_type == "ygj":
             token = (config.get("ygj_token") or YGJ_TOKEN).strip()
             if not token:
@@ -145,10 +170,14 @@ def run_extraction(job_id, config):
                 except Exception as e:
                     log(f"任务异常: {e}", "error")
 
+        if job.get("media_records"):
+            manifest_path = write_source_manifest(out_dir, job["media_records"])
+            log(f"✓ 已保存画面审核时间轴: {os.path.basename(manifest_path)}", "success")
+
         if job["results"]:
             saved_paths = []
             if source_type == "douyin":
-                cols = ["封面", "产品", "标题", "抖音链接", "关键词", "文案"]
+                cols = ["封面", "产品", "标题", "抖音链接", "关键词", "文案", "素材ID"]
                 groups = {}
                 for r in job["results"]:
                     groups.setdefault(r.get("产品") or "文案", []).append(r)
@@ -169,8 +198,25 @@ def run_extraction(job_id, config):
                     wb.save(out_path)
                     saved_paths.append(out_path)
                     log(f"✓ 已保存: {fname}（{len(rows)} 条）", "success")
+            elif source_type in {"douyin_links", "feigua", "local"}:
+                cols = ["封面", "品牌", "产品", "标题", "抖音链接", "关键词"]
+                if source_type == "feigua":
+                    cols += [
+                        "排名", "发布时间", "时长", "跑量分", "预估曝光", "互动量",
+                        "点赞", "评论", "分享", "收藏", "互动率", "投放平台",
+                        "投放类型", "推广品类",
+                    ]
+                cols += ["文案", "素材ID"]
+                wb = openpyxl.Workbook()
+                ws = wb.active
+                ws.title = "文案"
+                _write_extract_sheet(ws, job["results"], cols)
+                out_path = os.path.join(out_dir, f"文案提取结果_{time.strftime('%m%d_%H%M')}.xlsx")
+                wb.save(out_path)
+                saved_paths.append(out_path)
+                log(f"✓ Excel 已保存: {out_path}", "success")
             elif source_type == "ygj":
-                cols = ["封面", "标题", "抖音链接", "三级类目", "二级类目", "时长", "文案"]
+                cols = ["封面", "标题", "抖音链接", "三级类目", "二级类目", "时长", "文案", "素材ID"]
                 wb = openpyxl.Workbook()
                 ws = wb.active
                 ws.title = "文案"
@@ -180,7 +226,7 @@ def run_extraction(job_id, config):
                 saved_paths.append(out_path)
                 log(f"✓ Excel 已保存: {out_path}", "success")
             else:
-                cols = ["封面", "曝光", "时间", "三级类目", "二级类目", "一级类目", "抖音链接", "文案"]
+                cols = ["封面", "曝光", "时间", "三级类目", "二级类目", "一级类目", "抖音链接", "文案", "素材ID"]
                 wb = openpyxl.Workbook()
                 ws = wb.active
                 ws.title = "文案"

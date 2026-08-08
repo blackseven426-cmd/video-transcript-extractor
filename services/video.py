@@ -49,11 +49,14 @@ def make_f2_config(cookie_path, out_dir):
 def download_douyin(url, out_dir, cfg_path):
     m = re.search(r"/video/(\d+)", url)
     aid = m.group(1) if m else None
-    if not aid:
-        return None
-    found = glob.glob(os.path.join(out_dir, "**", f"{aid}*.mp4"), recursive=True)
-    if found:
-        return found[0]
+    if aid:
+        found = glob.glob(os.path.join(out_dir, "**", f"{aid}*.mp4"), recursive=True)
+        if found:
+            return found[0]
+    before = {
+        path: os.path.getmtime(path)
+        for path in glob.glob(os.path.join(out_dir, "**", "*.mp4"), recursive=True)
+    }
     try:
         env = {k: v for k, v in os.environ.items()
                if k.lower() not in ("http_proxy", "https_proxy", "all_proxy")}
@@ -61,5 +64,15 @@ def download_douyin(url, out_dir, cfg_path):
                        capture_output=True, timeout=180, env=env)
     except Exception:
         return None
-    found = glob.glob(os.path.join(out_dir, "**", f"{aid}*.mp4"), recursive=True)
-    return found[0] if found else None
+    if aid:
+        found = glob.glob(os.path.join(out_dir, "**", f"{aid}*.mp4"), recursive=True)
+        return found[0] if found else None
+
+    # v.douyin.com 等短分享链接中没有作品 ID。F2 会自行解析跳转，
+    # 下载后用本次新增或更新的文件定位实际视频。
+    candidates = []
+    for path in glob.glob(os.path.join(out_dir, "**", "*.mp4"), recursive=True):
+        mtime = os.path.getmtime(path)
+        if path not in before or mtime > before[path]:
+            candidates.append((mtime, path))
+    return max(candidates)[1] if candidates else None

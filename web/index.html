@@ -20,6 +20,7 @@
       <button class="side-nav-sub" data-view="extract" onclick="switchView('extract')"><span>1</span>文案提取</button>
       <button class="side-nav-sub" data-view="analyze" onclick="switchView('analyze')"><span>2</span>文案分析</button>
       <button class="side-nav-sub" data-view="structure" onclick="switchView('structure')"><span>3</span>文案结构化</button>
+      <button class="side-nav-sub" data-view="visual-review" onclick="openVisualReviewWorkspace()"><span>AI</span>画面审核</button>
       <button class="side-nav-sub" data-view="script" onclick="switchView('script')"><span>4</span>脚本生成</button>
     </div>
     <button class="side-nav-item" onclick="location.href='/remix/splitter'"><span class="nav-icon">▦</span>素材库</button>
@@ -111,21 +112,47 @@
         </div>
         <div class="ws-step-body">
           <div class="settings">
-            <h2>配置</h2>
+            <h2>选择素材来源</h2>
+            <div class="extract-source-grid" role="tablist" aria-label="素材来源">
+              <button type="button" class="extract-source-card active" data-source-mode="links" onclick="setExtractInputMode('links')">
+                <span class="extract-source-icon">↗</span><strong>抖音链接</strong><small>粘贴链接，直接下载分析</small>
+              </button>
+              <button type="button" class="extract-source-card" data-source-mode="local" onclick="setExtractInputMode('local')">
+                <span class="extract-source-icon">▶</span><strong>本地视频</strong><small>上传视频，直接提取文案</small>
+              </button>
+              <button type="button" class="extract-source-card" data-source-mode="spreadsheet" onclick="setExtractInputMode('spreadsheet')">
+                <span class="extract-source-icon">▦</span><strong>批量表格</strong><small>兼容飞瓜与现有 Excel</small>
+              </button>
+            </div>
             <div class="form-grid">
-              <div class="form-group full">
-                <label>视频源类型</label>
+              <div class="form-group full" id="douyin-links-row">
+                <label>抖音链接 <span class="hint">支持粘贴分享文字，可一行一条</span></label>
+                <textarea id="douyin-links" rows="5" placeholder="粘贴抖音视频链接，例如：https://www.douyin.com/video/…" oninput="updateDirectLinkCount()"></textarea>
+                <div class="source-input-status" id="douyin-links-status">等待粘贴链接</div>
+              </div>
+              <div class="form-group full" id="local-video-row" style="display:none">
+                <label>本地视频文件 <span class="hint">支持 MP4、MOV、M4V、WebM</span></label>
+                <input id="local-video-file" type="file" accept=".mp4,.mov,.m4v,.webm,video/*" multiple style="display:none" onchange="uploadLocalVideos()">
+                <div id="local-video-drop" class="drop-zone" onclick="document.getElementById('local-video-file').click()">
+                  <span id="local-video-label">点击或拖拽视频到此处，可多选</span>
+                </div>
+                <div class="source-input-status" id="local-video-status">尚未上传视频</div>
+              </div>
+              <div class="form-group full" id="spreadsheet-format-row" style="display:none">
+                <label>表格格式</label>
                 <select id="source-type" onchange="onSourceTypeChange()">
+                  <option value="auto" selected>自动识别（推荐）</option>
+                  <option value="feigua">飞瓜易投素材榜新表格</option>
                   <option value="direct">内网直链表（曝光/时间/类目 + 视频直链）</option>
-                  <option value="douyin" selected>抖音链接表（标题/抖音链接/关键词，用 f2 下载）</option>
+                  <option value="douyin">旧抖音链接表（标题/抖音链接/关键词）</option>
                   <option value="ygj">云管家详情页表（详情页 URL，经接口取视频）</option>
                 </select>
               </div>
-              <div class="form-group full">
+              <div class="form-group full" id="excel-source-row" style="display:none">
                 <label>Excel 文件</label>
                 <input id="excel-file" type="file" accept=".xlsx,.xls" style="display:none" onchange="uploadExcel()">
                 <div id="excel-drop" class="drop-zone" onclick="document.getElementById('excel-file').click()">
-                  <span id="drop-label">点击或拖拽 Excel 文件到此处</span>
+                  <span id="drop-label">点击或拖拽 Excel，系统将自动识别格式</span>
                 </div>
               </div>
               <div class="form-group full" id="cookie-row" style="display:none">
@@ -455,6 +482,11 @@
           </table>
         </div>
 
+        <div class="visual-review-entry-card">
+          <div><span>AI 画面审核</span><h3>自动排除无 AI 片段，只人工复核疑似项</h3><p id="visual-review-entry-status">完成结构化后可进入独立审核工作台。</p></div>
+          <div><strong id="visual-review-entry-count">未开始</strong><button onclick="openVisualReviewWorkspace()">进入审核工作台 →</button></div>
+        </div>
+
         <div class="result-header" style="margin-top:22px"><h2>提炼通用脚本模板（DeepSeek）</h2></div>
         <div class="actions">
           <button id="btn-stru-tpl" onclick="structureTemplate()">从结构化结果提炼可复用模板</button>
@@ -520,6 +552,45 @@
   </div><!-- /workspace -->
 
   <!-- ===== 非流水线视图 ===== -->
+  <section id="view-visual-review" class="visual-review-view" style="display:none">
+    <div class="visual-review-topbar">
+      <div><button class="btn-soft" onclick="switchView('structure')">← 返回结构化</button><span><small>文案工作台 / 结构化结果</small><strong>AI 画面审核工作台</strong></span></div>
+      <span>Kimi 视觉模型 <b id="visual-review-model-name">Kimi K2.6</b></span>
+    </div>
+    <div class="visual-review-overview">
+      <div><small>VISUAL REVIEW</small><h2>只处理 AI 疑似画面</h2><p>明确无 AI 的片段自动通过，不占用人工审核时间。</p></div>
+      <div id="visual-review-summary" class="visual-review-summary" style="display:none">
+        <div><small>总语义段</small><strong id="vr-total">0</strong></div>
+        <div class="pass"><small>自动通过</small><strong id="vr-auto">0</strong></div>
+        <div class="warn"><small>需人工</small><strong id="vr-needs">0</strong></div>
+        <div><small>已复核</small><strong id="vr-reviewed">0</strong></div>
+        <div><small>待复核</small><strong id="vr-pending">0</strong></div>
+      </div>
+      <div class="visual-review-overview-action"><span class="result-count" id="visual-review-count">未开始</span><button id="btn-visual-review" onclick="startVisualReview()">开始画面初筛</button><button id="btn-visual-review-stop" class="btn-sec" onclick="stopVisualReview()" style="display:none">停止</button></div>
+    </div>
+    <div id="visual-review-status" class="visual-review-status">需要使用新版本完成文案提取，才能保留原视频和时间戳。</div>
+    <div id="visual-review-workspace" class="visual-review-workspace" style="display:none">
+      <div class="visual-review-queue-panel">
+        <div class="visual-review-queue-head"><div><strong>疑似片段队列</strong><small id="vr-queue-caption">0 条待审核</small></div><button class="copy-btn" onclick="loadVisualReview()">刷新</button></div>
+        <div id="visual-review-queue" class="visual-review-queue"></div>
+      </div>
+      <div class="visual-review-detail" id="visual-review-detail">
+        <div class="visual-review-empty">AI 初筛完成后，从左侧选择疑似片段进行人工复核。</div>
+        <div id="visual-review-detail-body" style="display:none">
+          <div class="visual-review-player-head"><div><strong id="visual-review-title"></strong><small>原视频片段与原声</small></div><span id="visual-review-time">00:00.000 — 00:00.000</span></div>
+          <div class="visual-review-preview-grid"><div><video id="visual-review-video" controls preload="metadata"></video></div></div>
+          <div class="visual-review-copy"><div><span id="visual-review-label" class="visual-review-label"></span><strong>对应文案</strong></div><p id="visual-review-text"></p></div>
+          <div class="visual-review-contact-wrap"><div><strong>六帧画面证据</strong><small>均匀取样，用于快速核对画面变化</small></div><img id="visual-review-contact" alt="六帧画面证据"></div>
+        </div>
+      </div>
+      <aside class="visual-review-inspector">
+        <div class="visual-review-ai-result"><strong>AI 初筛依据</strong><span id="visual-review-confidence"></span><p id="visual-review-reason">选择一个疑似片段后显示判断依据。</p><ul id="visual-review-evidence"></ul></div>
+        <div class="visual-review-human"><strong>人工标签</strong><div id="visual-review-types" class="visual-review-types"></div><textarea id="visual-review-note" rows="3" placeholder="补充说明（可选）"></textarea></div>
+        <div class="visual-review-inspector-actions"><button onclick="saveVisualReview('confirmed_ai')">确认使用 AI 素材 →</button><div><button class="btn-sec" onclick="saveVisualReview('confirmed_no_ai')">确认无 AI</button><button class="btn-sec" onclick="saveVisualReview('uncertain')">暂时跳过</button></div><small>保存后自动进入下一条待审核片段</small></div>
+      </aside>
+    </div>
+  </section>
+
   <section id="view-mix" class="mix-view" style="display:none">
     <div id="remix-root"><div class="empty-state">正在加载混剪工作台…</div></div>
   </section>
