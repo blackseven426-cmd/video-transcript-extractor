@@ -472,19 +472,34 @@
           <div class="progress-text" id="stru-text">选择一个「文案提取结果」Excel，点击开始结构化</div>
         </div>
         <div class="log-box" id="stru-log"></div>
-        <div class="result-header"><h2>结构化结果</h2><span class="result-count" id="stru-count">0 条</span></div>
-        <div class="table-wrap">
-          <table>
-            <thead><tr>
-              <th style="min-width:200px">原文案</th><th>顺序拆解</th><th>钩子</th><th>痛点</th><th>功效</th><th>买点</th><th>促单</th><th>结构序列</th><th>备注</th><th>高频句命中</th>
-            </tr></thead>
-            <tbody id="stru-body"><tr><td colspan="10" class="empty">暂无数据，点击"开始结构化"</td></tr></tbody>
-          </table>
+        <div class="result-header"><div><h2>结构与画面对照</h2><p>每个语义结构对应一张实际送给 Kimi 的六帧拼图</p></div><span class="result-count" id="stru-count">0 条</span></div>
+        <div id="structure-visual-status" class="structure-visual-status">结构化完成后，可继续运行画面初筛生成六帧拼图。</div>
+        <div id="structure-visual-workbench" class="structure-visual-workbench" style="display:none">
+          <aside class="structure-visual-list-panel">
+            <div class="structure-visual-list-head"><strong>结构化视频</strong><small id="structure-visual-list-count">0 条</small></div>
+            <div id="structure-visual-list" class="structure-visual-list"></div>
+          </aside>
+          <div class="structure-visual-detail">
+            <div class="structure-visual-detail-head"><div><strong id="structure-visual-title">选择一条视频</strong><small id="structure-visual-subtitle">查看文案结构与画面对应关系</small></div><button class="copy-btn" onclick="openVisualReviewWorkspace()">进入画面审核</button></div>
+            <div id="structure-semantic-list" class="structure-semantic-list"><div class="visual-review-empty">完成结构化后显示语义结构。</div></div>
+          </div>
         </div>
 
+        <details class="structure-raw-result">
+          <summary>查看原始结构化表格</summary>
+          <div class="table-wrap">
+            <table>
+              <thead><tr>
+                <th style="min-width:200px">原文案</th><th>顺序拆解</th><th>钩子</th><th>痛点</th><th>功效</th><th>买点</th><th>促单</th><th>结构序列</th><th>备注</th><th>高频句命中</th>
+              </tr></thead>
+              <tbody id="stru-body"><tr><td colspan="10" class="empty">暂无数据，点击"开始结构化"</td></tr></tbody>
+            </table>
+          </div>
+        </details>
+
         <div class="visual-review-entry-card">
-          <div><span>AI 画面审核</span><h3>自动排除无 AI 片段，只人工复核疑似项</h3><p id="visual-review-entry-status">完成结构化后可进入独立审核工作台。</p></div>
-          <div><strong id="visual-review-entry-count">未开始</strong><button onclick="openVisualReviewWorkspace()">进入审核工作台 →</button></div>
+          <div><span>画面与结构核对</span><h3>查看全部六帧拼图，只人工复核 AI 疑似项</h3><p id="visual-review-entry-status">完成结构化后可生成逐段画面并进入审核工作台。</p></div>
+          <div><strong id="visual-review-entry-count">未开始</strong><button onclick="openVisualReviewWorkspace()">查看全部画面 →</button></div>
         </div>
 
         <div class="result-header" style="margin-top:22px"><h2>提炼通用脚本模板（DeepSeek）</h2></div>
@@ -558,7 +573,7 @@
       <span>Kimi 视觉模型 <b id="visual-review-model-name">Kimi K2.6</b></span>
     </div>
     <div class="visual-review-overview">
-      <div><small>VISUAL REVIEW</small><h2>只处理 AI 疑似画面</h2><p>明确无 AI 的片段自动通过，不占用人工审核时间。</p></div>
+      <div><small>VISUAL REVIEW</small><h2>画面与结构逐段核对</h2><p>全部六帧画面可查看，明确无 AI 的片段无需人工操作。</p></div>
       <div id="visual-review-summary" class="visual-review-summary" style="display:none">
         <div><small>总语义段</small><strong id="vr-total">0</strong></div>
         <div class="pass"><small>自动通过</small><strong id="vr-auto">0</strong></div>
@@ -571,7 +586,12 @@
     <div id="visual-review-status" class="visual-review-status">需要使用新版本完成文案提取，才能保留原视频和时间戳。</div>
     <div id="visual-review-workspace" class="visual-review-workspace" style="display:none">
       <div class="visual-review-queue-panel">
-        <div class="visual-review-queue-head"><div><strong>疑似片段队列</strong><small id="vr-queue-caption">0 条待审核</small></div><button class="copy-btn" onclick="loadVisualReview()">刷新</button></div>
+        <div class="visual-review-queue-head"><div><strong>画面片段队列</strong><small id="vr-queue-caption">0 条待审核</small></div><button class="copy-btn" onclick="loadVisualReview()">刷新</button></div>
+        <div class="visual-review-filters">
+          <button class="active" data-vr-filter="needs_review" onclick="setVisualReviewFilter('needs_review')">疑似 AI</button>
+          <button data-vr-filter="all" onclick="setVisualReviewFilter('all')">全部画面</button>
+          <button data-vr-filter="auto_passed" onclick="setVisualReviewFilter('auto_passed')">自动通过</button>
+        </div>
         <div id="visual-review-queue" class="visual-review-queue"></div>
       </div>
       <div class="visual-review-detail" id="visual-review-detail">

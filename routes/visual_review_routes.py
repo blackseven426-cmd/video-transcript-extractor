@@ -45,8 +45,6 @@ def _review_path(task, job_id):
 def _public_document(document, job_id):
     public_segments = []
     for segment in document.get("segments") or []:
-        if segment.get("review_status") != "needs_review":
-            continue
         public = {
             key: value for key, value in segment.items()
             if key not in {"media_relpath", "contact_sheet_relpath"}

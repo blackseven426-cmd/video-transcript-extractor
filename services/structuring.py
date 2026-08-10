@@ -110,7 +110,10 @@ def _structure_one_job(d, total, job):
     )
     if job.get("stop"):
         return
-    row = {k: d.get(k, "") for k in ["抖音链接", "文案", "素材ID"]}
+    row = {
+        key: d.get(key, "")
+        for key in ["品牌", "产品", "标题", "抖音链接", "文案", "素材ID"]
+    }
     row["_sheet_name"] = d.get("_sheet_name", "结构化")
     row["_row_order"] = d.get("_row_order", 0)
     row.update({f: res.get(f, "") for f in stru.FIELDS})
@@ -202,7 +205,7 @@ def run_structure(job_id, config):
             base = os.path.splitext(os.path.basename(path))[0]
             out = os.path.join(os.path.dirname(path), f"{base}-结构化.xlsx")
             wb = openpyxl.Workbook()
-            cols = ["抖音链接", "文案", "顺序拆解"] + stru.FIELDS + ["结构序列", "备注", "素材ID"]
+            cols = ["品牌", "产品", "标题", "抖音链接", "文案", "顺序拆解"] + stru.FIELDS + ["结构序列", "备注", "素材ID"]
             if any(r.get("高频句命中") for r in job["results"]):
                 cols.append("高频句命中")
             if any(r.get("_notice") for r in job["results"]):

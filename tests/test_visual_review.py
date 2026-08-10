@@ -164,12 +164,18 @@ class VisualReviewRouteTests(unittest.TestCase):
         os.makedirs(os.path.dirname(self.media_path), exist_ok=True)
         with open(self.media_path, "wb") as handle:
             handle.write(b"video-bytes")
+        self.contact_path = os.path.join(self.temp_dir.name, "visual_review", "contact_sheets", "media-1", "auto.jpg")
+        os.makedirs(os.path.dirname(self.contact_path), exist_ok=True)
+        with open(self.contact_path, "wb") as handle:
+            handle.write(b"jpeg-bytes")
         visual_review._write_json_atomic(self.review_path, {
             "status": "done",
             "segments": [
                 {
                     "id": "auto", "media_id": "media-1", "media_relpath": "review_media/media-1.mp4",
                     "review_status": "auto_passed", "human_decision": "",
+                    "contact_sheet_relpath": "visual_review/contact_sheets/media-1/auto.jpg",
+                    "text": "自然画面", "start_ms": 0, "end_ms": 1000,
                 },
                 {
                     "id": "suspect", "media_id": "media-1", "media_relpath": "review_media/media-1.mp4",
@@ -200,20 +206,24 @@ class VisualReviewRouteTests(unittest.TestCase):
             flask_session["user"] = username
             flask_session["role"] = "internal"
 
-    def test_api_only_returns_segments_needing_human_review(self):
+    def test_api_returns_auto_passed_and_suspected_segments_for_visual_matching(self):
         self._login()
         response = self.client.get("/api/visual-review/review-job")
         self.assertEqual(response.status_code, 200)
         data = response.get_json()
-        self.assertEqual([item["id"] for item in data["segments"]], ["suspect"])
+        self.assertEqual([item["id"] for item in data["segments"]], ["auto", "suspect"])
         self.assertEqual(data["summary"]["auto_passed"], 1)
         self.assertNotIn("media_relpath", data["segments"][0])
+        self.assertNotIn("contact_sheet_relpath", data["segments"][0])
+        self.assertTrue(data["segments"][0]["contact_sheet_url"].endswith("/contact/auto"))
 
     def test_document_workbench_contains_visual_review_panel(self):
         self._login()
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         self.assertIn("AI 画面审核工作台", response.get_data(as_text=True))
+        self.assertIn("结构与画面对照", response.get_data(as_text=True))
+        self.assertIn('data-vr-filter="auto_passed"', response.get_data(as_text=True))
         response.close()
 
     def test_other_user_cannot_read_review_or_media(self):
@@ -238,6 +248,13 @@ class VisualReviewRouteTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 206)
         self.assertEqual(response.data, b"video")
+        response.close()
+
+    def test_owner_can_view_auto_passed_contact_sheet(self):
+        self._login()
+        response = self.client.get("/api/visual-review/review-job/contact/auto")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, b"jpeg-bytes")
         response.close()
 
 

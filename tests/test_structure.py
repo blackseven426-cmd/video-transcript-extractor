@@ -139,6 +139,33 @@ class StructuringServiceTests(unittest.TestCase):
         logs = [item["msg"] for item in list(job["queue"].queue) if item["type"] == "log"]
         self.assertTrue(any("限制为 20" in message for message in logs))
 
+    def test_service_preserves_title_product_brand_and_media_id(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "visual-input.xlsx")
+            workbook = openpyxl.Workbook()
+            sheet = workbook.active
+            sheet.append(["品牌", "产品", "标题", "抖音链接", "文案", "素材ID"])
+            sheet.append(["测试品牌", "测试产品", "画面标题", "https://example.com/1", "测试文案", "media-1"])
+            workbook.save(path)
+            job_id, job = "test-visual-fields", self._job()
+            structuring._jobs[job_id] = job
+            try:
+                with patch.object(structuring.stru, "structure_one", return_value=self._result()), patch.object(structuring, "update_task"):
+                    structuring.run_structure(job_id, {"excel_path": path, "limit": 1, "concurrency": 1})
+            finally:
+                structuring._jobs.pop(job_id, None)
+
+            result = job["results"][0]
+            output = openpyxl.load_workbook(job["out_path"], read_only=True)
+            headers = [cell.value for cell in next(output.active.iter_rows())]
+            output.close()
+
+        self.assertEqual(result["标题"], "画面标题")
+        self.assertEqual(result["产品"], "测试产品")
+        self.assertEqual(result["品牌"], "测试品牌")
+        self.assertEqual(result["素材ID"], "media-1")
+        self.assertIn("标题", headers)
+
     def test_service_stop_returns_without_waiting_for_requests(self):
         with tempfile.TemporaryDirectory() as folder:
             path = self._write_input(folder, 8)

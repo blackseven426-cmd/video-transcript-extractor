@@ -15,7 +15,10 @@ let struJobId = null, struEs = null, struCount = 0, struTotal = 0;
 let hasKimiVisual = false, kimiVisualModel = 'kimi-k2.6';
 let visualReviewJobId = null, visualReviewEs = null, visualReviewItems = [];
 let visualReviewSelectedId = null, visualReviewTypeLabels = {};
+let visualReviewFilter = 'needs_review';
+let structureRows = [], structureVisualSelectedKey = '';
 let extractInputMode = 'links', localVideoFiles = [];
+const STRUCTURE_FIELDS = ['钩子','痛点','功效','买点','促单'];
 
 const VIEW_TITLES = {
   home: '首页', extract: '文案提取', tasks: '我的任务', users: '系统管理',
@@ -529,6 +532,14 @@ function startStructure() {
   document.getElementById('btn-stru-start').disabled = true;
   document.getElementById('btn-stru-stop').style.display = 'inline-block';
   struCount = 0; struTotal = 0;
+  structureRows = [];
+  structureVisualSelectedKey = '';
+  visualReviewItems = [];
+  visualReviewSelectedId = null;
+  visualReviewJobId = null;
+  localStorage.removeItem('visualReviewJobId');
+  document.getElementById('structure-visual-workbench').style.display = 'none';
+  document.getElementById('structure-visual-status').textContent = '结构化处理中，完成画面初筛后会补充每个结构的六帧拼图。';
   document.getElementById('stru-count').textContent = '0 条';
   fetch('/start_structure', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(config) })
     .then(r => r.json())
@@ -567,6 +578,7 @@ function startStructure() {
             : `结构化完成，共 ${struCount} 条`;
           if (hasKimiVisual && !stopped) {
             document.getElementById('visual-review-status').textContent = `结构化已完成，可使用 ${kimiVisualModel} 开始画面初筛。`;
+            document.getElementById('structure-visual-status').textContent = `结构化已完成，可使用 ${kimiVisualModel} 生成每个结构的六帧拼图。`;
             const entryStatus = document.getElementById('visual-review-entry-status');
             if (entryStatus) entryStatus.textContent = `结构化已完成，可使用 ${kimiVisualModel} 开始画面初筛。`;
           }
@@ -584,6 +596,7 @@ function stopStructure() {
 function struAppend(row) {
   const tbody = document.getElementById('stru-body');
   if (struCount === 0) tbody.innerHTML = '';
+  structureRows.push(row);
   struCount++;
   document.getElementById('stru-count').textContent = struCount + ' 条';
   const tr = document.createElement('tr');
@@ -593,6 +606,152 @@ function struAppend(row) {
     + `<td style="color:var(--error);font-weight:500">${escHtml(row['备注'] || '')}</td>`
     + `<td style="color:var(--warning)">${escHtml(row['高频句命中'] || '')}</td>`;
   tbody.appendChild(tr);
+  renderStructureVisualWorkbench();
+}
+
+function structureRowKey(row, fallbackIndex=0) {
+  return String(row?.['素材ID'] || `row-${row?._row_order ?? fallbackIndex}`);
+}
+
+function structureSemanticParts(row) {
+  const ordered = String(row?.['顺序拆解'] || '');
+  const pattern = /(?:^|｜)(钩子|痛点|功效|买点|促单)：(.*?)(?=｜(?:钩子|痛点|功效|买点|促单)：|$)/gs;
+  const parts = [];
+  let match;
+  while ((match = pattern.exec(ordered)) !== null) {
+    const text = String(match[2] || '').trim();
+    if (text) parts.push({label:match[1], text, mapping_status:'pending'});
+  }
+  if (parts.length) return parts;
+  return STRUCTURE_FIELDS
+    .filter(label => String(row?.[label] || '').trim())
+    .map(label => ({label, text:String(row[label]).trim(), mapping_status:'pending'}));
+}
+
+function structureVisualGroups() {
+  const groups = new Map();
+  visualReviewItems.forEach((segment, index) => {
+    const key = String(segment.media_id || `row-${segment.source_row ?? index}`);
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        order:Number(segment.source_row ?? index),
+        title:segment.title || `视频 ${Number(segment.source_row ?? index) + 1}`,
+        sourceUrl:segment.source_url || '',
+        row:null,
+        segments:[],
+      });
+    }
+    groups.get(key).segments.push(segment);
+  });
+  structureRows.forEach((row, index) => {
+    const key = structureRowKey(row, index);
+    const title = row['标题'] || String(row['文案'] || '').slice(0, 28) || `视频 ${index + 1}`;
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        order:Number(row._row_order ?? index),
+        title,
+        sourceUrl:row['抖音链接'] || '',
+        row,
+        segments:structureSemanticParts(row),
+      });
+    } else {
+      const group = groups.get(key);
+      group.row = row;
+      if (row['标题']) group.title = row['标题'];
+    }
+  });
+  return [...groups.values()]
+    .map(group => ({...group, segments:[...group.segments].sort((a,b) => Number(a.segment_order || 0) - Number(b.segment_order || 0))}))
+    .sort((a,b) => a.order - b.order);
+}
+
+function structureVisualState(segment) {
+  if (!segment.contact_sheet_url) {
+    if (segment.mapping_status === 'unmapped') return {label:'时间戳未匹配', className:'error'};
+    if (segment.review_error) return {label:'取帧失败', className:'error'};
+    return {label:'待画面初筛', className:'pending'};
+  }
+  if (segment.human_decision === 'confirmed_ai') return {label:'人工：有 AI', className:'suspect'};
+  if (segment.human_decision === 'confirmed_no_ai') return {label:'人工：无 AI', className:''};
+  if (segment.human_decision === 'uncertain') return {label:'人工：待定', className:'pending'};
+  if (segment.review_status === 'auto_passed') return {label:'无 AI', className:''};
+  if (segment.ai_decision === 'suspected_ai') return {label:'疑似 AI', className:'suspect'};
+  return {label:'无法确认', className:'pending'};
+}
+
+function renderStructureVisualWorkbench() {
+  const workbench = document.getElementById('structure-visual-workbench');
+  if (!workbench) return;
+  const groups = structureVisualGroups();
+  if (!groups.length) {
+    workbench.style.display = 'none';
+    return;
+  }
+  workbench.style.display = 'grid';
+  if (!struCount) {
+    struCount = groups.length;
+    document.getElementById('stru-count').textContent = `${struCount} 条`;
+  }
+  if (!groups.some(group => group.key === structureVisualSelectedKey)) structureVisualSelectedKey = groups[0].key;
+  document.getElementById('structure-visual-list-count').textContent = `${groups.length} 条`;
+  document.getElementById('structure-visual-list').innerHTML = groups.map((group, index) => {
+    const pending = group.segments.filter(segment => !segment.contact_sheet_url).length;
+    const status = pending ? `${group.segments.length} 个结构 · 待取帧` : `${group.segments.length} 个结构 · 画面已生成`;
+    return `<button class="structure-visual-video${group.key === structureVisualSelectedKey ? ' active' : ''}" data-structure-key="${escHtml(group.key)}" onclick="selectStructureVisualRow('${group.key}')">
+      <span>${String(index + 1).padStart(2,'0')}</span><div><strong>${escHtml(group.title)}</strong><small>${escHtml(status)}</small></div>
+    </button>`;
+  }).join('');
+  const selected = groups.find(group => group.key === structureVisualSelectedKey) || groups[0];
+  renderStructureVisualDetail(selected);
+  const generated = visualReviewItems.filter(item => item.contact_sheet_url).length;
+  document.getElementById('structure-visual-status').textContent = generated
+    ? `已生成 ${generated} 个结构的六帧拼图。拼图用于核对画面与文案结构是否匹配，右侧状态只表示 AI 初筛结论。`
+    : '结构化结果已显示；完成画面初筛后，这里会补充每个结构的六帧拼图。';
+}
+
+function selectStructureVisualRow(key) {
+  structureVisualSelectedKey = String(key);
+  const groups = structureVisualGroups();
+  document.querySelectorAll('.structure-visual-video').forEach(button => {
+    button.classList.toggle('active', button.dataset.structureKey === structureVisualSelectedKey);
+  });
+  const selected = groups.find(group => group.key === structureVisualSelectedKey);
+  if (selected) renderStructureVisualDetail(selected);
+}
+
+function renderStructureVisualDetail(group) {
+  document.getElementById('structure-visual-title').textContent = group.title;
+  document.getElementById('structure-visual-subtitle').textContent = `${group.segments.length} 个语义结构 · 点击“播放片段”可查看原视频对应时间段`;
+  const list = document.getElementById('structure-semantic-list');
+  if (!group.segments.length) {
+    list.innerHTML = '<div class="visual-review-empty">这条文案没有识别到可展示的语义结构。</div>';
+    return;
+  }
+  list.innerHTML = group.segments.map((segment, index) => {
+    const state = structureVisualState(segment);
+    const hasTime = Number(segment.end_ms) > Number(segment.start_ms);
+    const time = hasTime ? `${vrFormatTime(segment.start_ms)}–${vrFormatTime(segment.end_ms)}` : '等待时间戳';
+    const image = segment.contact_sheet_url
+      ? `<img loading="lazy" src="${segment.contact_sheet_url}" alt="${escHtml(segment.label || '结构')}的六帧画面拼图"><button onclick="openStructureSegmentPreview('${segment.id}')">播放片段</button>`
+      : `<span>${segment.mapping_status === 'unmapped' ? '结构文案未准确匹配到时间戳' : '画面初筛后显示六帧拼图'}</span>`;
+    return `<div class="structure-semantic-row">
+      <div class="structure-semantic-kind"><strong>${escHtml(segment.label || `结构 ${index + 1}`)}</strong><time>${escHtml(time)}</time></div>
+      <div class="structure-contact-sheet">${image}</div>
+      <div class="structure-semantic-copy"><strong>${escHtml(segment.text || '')}</strong><p>${escHtml(segment.ai_reason || '六帧画面用于人工核对这一段文案与实际镜头是否匹配。')}</p></div>
+      <span class="structure-semantic-state ${state.className}">${escHtml(state.label)}</span>
+    </div>`;
+  }).join('');
+}
+
+function openStructureSegmentPreview(segmentId) {
+  const item = visualReviewItems.find(segment => segment.id === segmentId);
+  if (!item) return;
+  visualReviewSelectedId = segmentId;
+  setVisualReviewFilter('all');
+  openVisualReviewWorkspace();
+  selectVisualReview(segmentId);
 }
 function downloadStructure() {
   if (!struJobId) { alert('请先完成结构化'); return; }
@@ -762,28 +921,45 @@ async function loadVisualReview() {
   document.getElementById('visual-review-status').textContent =
     `${status}：自动通过 ${data.summary?.auto_passed || 0} 段，${data.summary?.pending || 0} 段待人工复核。`;
   document.getElementById('visual-review-workspace').style.display =
-    data.status !== 'running' && (data.summary?.needs_review || 0) ? 'grid' : 'none';
+    data.status !== 'running' && visualReviewItems.length ? 'grid' : 'none';
+  renderStructureVisualWorkbench();
   renderVisualReviewQueue();
   const selected = visualReviewItems.find(item => item.id === visualReviewSelectedId)
-    || visualReviewItems.find(item => !item.human_decision)
+    || visualReviewItems.find(item => item.review_status === 'needs_review' && !item.human_decision)
     || visualReviewItems[0];
   if (selected) selectVisualReview(selected.id);
 }
 
+function setVisualReviewFilter(filter) {
+  visualReviewFilter = ['needs_review','all','auto_passed'].includes(filter) ? filter : 'needs_review';
+  document.querySelectorAll('[data-vr-filter]').forEach(button => {
+    button.classList.toggle('active', button.dataset.vrFilter === visualReviewFilter);
+  });
+  renderVisualReviewQueue();
+}
+
 function renderVisualReviewQueue() {
   const queue = document.getElementById('visual-review-queue');
-  const sorted = [...visualReviewItems].sort((a, b) => Number(!!a.human_decision) - Number(!!b.human_decision));
-  const pending = sorted.filter(item => !item.human_decision).length;
-  document.getElementById('vr-queue-caption').textContent = `${pending} 条待审核`;
+  const visible = visualReviewItems.filter(item => {
+    if (visualReviewFilter === 'all') return true;
+    return item.review_status === visualReviewFilter;
+  });
+  const sorted = [...visible].sort((a, b) => Number(!!a.human_decision) - Number(!!b.human_decision));
+  const pending = visualReviewItems.filter(item => item.review_status === 'needs_review' && !item.human_decision).length;
+  document.getElementById('vr-queue-caption').textContent = `${sorted.length} 条画面 · ${pending} 条待审核`;
   if (!sorted.length) {
-    queue.innerHTML = '<div class="visual-review-empty">没有需要人工审核的片段。</div>';
+    queue.innerHTML = '<div class="visual-review-empty">当前筛选下没有画面片段。</div>';
     return;
   }
   queue.innerHTML = sorted.map(item => {
     const types = (item.ai_types || []).map(type => visualReviewTypeLabels[type] || type).join('、');
     const reviewed = item.human_decision ? ' reviewed' : '';
     const active = item.id === visualReviewSelectedId ? ' active' : '';
-    const badge = item.human_decision ? '已复核' : (item.ai_decision === 'uncertain' ? '无法确认' : '疑似 AI');
+    const badge = item.human_decision
+      ? '已复核'
+      : item.review_status === 'auto_passed'
+        ? '自动通过'
+        : item.ai_decision === 'uncertain' ? '无法确认' : '疑似 AI';
     return `<button class="visual-review-queue-item${reviewed}${active}" onclick="selectVisualReview('${item.id}')">
       <span><b>${escHtml(item.label || '片段')}</b><i>${escHtml(badge)}</i></span>
       <strong>${escHtml(item.title || '视频')}</strong>
@@ -822,6 +998,9 @@ function selectVisualReview(segmentId) {
     `<label><input type="checkbox" value="${key}" ${(item.human_types || []).includes(key) ? 'checked' : ''}><span>${escHtml(label)}</span></label>`
   ).join('');
   document.getElementById('visual-review-note').value = item.human_note || '';
+  const needsHuman = item.review_status === 'needs_review';
+  document.querySelector('.visual-review-human').style.display = needsHuman ? '' : 'none';
+  document.querySelector('.visual-review-inspector-actions').style.display = needsHuman ? '' : 'none';
 }
 
 async function saveVisualReview(decision) {
@@ -842,7 +1021,8 @@ async function saveVisualReview(decision) {
   Object.assign(item, data.segment || {});
   updateVisualReviewSummary(data.summary);
   renderVisualReviewQueue();
-  const next = visualReviewItems.find(segment => !segment.human_decision);
+  renderStructureVisualWorkbench();
+  const next = visualReviewItems.find(segment => segment.review_status === 'needs_review' && !segment.human_decision);
   if (next) selectVisualReview(next.id);
   else document.getElementById('visual-review-status').textContent = '所有疑似项均已完成人工复核。';
 }
