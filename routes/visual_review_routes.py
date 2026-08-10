@@ -12,6 +12,8 @@ from config import KIMI_API_KEY, KIMI_VISION_MODEL
 from db import db_conn, get_task
 from services.visual_review import (
     AI_TYPE_LABELS,
+    NON_AI_THRESHOLD,
+    export_review_workbook,
     load_json,
     prepare_review_segments,
     resolve_job_file,
@@ -59,7 +61,7 @@ def _public_document(document, job_id):
         "job_id": job_id,
         "status": document.get("status", "unknown"),
         "model": document.get("model", ""),
-        "non_ai_threshold": document.get("non_ai_threshold", 0.95),
+        "non_ai_threshold": document.get("non_ai_threshold", NON_AI_THRESHOLD),
         "summary": summarize_review_document(document),
         "ai_type_labels": AI_TYPE_LABELS,
         "segments": public_segments,
@@ -218,6 +220,38 @@ def visual_review_contact(job_id, segment_id):
     if not os.path.isfile(contact_path):
         return "not found", 404
     return send_file(contact_path, conditional=True, mimetype="image/jpeg")
+
+
+@visual_review_bp.route("/api/visual-review/<job_id>/export")
+def export_visual_review(job_id):
+    task = _review_task(job_id)
+    if not task:
+        return jsonify({"error": "审核任务不存在"}), 404
+    review_path = _review_path(task, job_id)
+    structure_path = task.get("input_path") or ""
+    if not review_path or not os.path.isfile(review_path):
+        return jsonify({"error": "审核结果不存在"}), 404
+    if not structure_path or not os.path.isfile(structure_path):
+        return jsonify({"error": "原结构化结果文件不存在"}), 404
+    try:
+        document = load_json(review_path)
+        if document.get("status") == "running":
+            return jsonify({"error": "请等待画面初筛结束后再导出"}), 409
+        output_path = export_review_workbook(
+            structure_path,
+            review_path,
+            task.get("job_dir") or os.path.dirname(review_path),
+        )
+        return send_file(
+            output_path,
+            as_attachment=True,
+            download_name=os.path.basename(output_path),
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+    except Exception as error:
+        return jsonify({"error": f"导出失败：{error}"}), 500
 
 
 @visual_review_bp.route("/api/visual-review/<job_id>/segments/<segment_id>", methods=["POST"])

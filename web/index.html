@@ -581,7 +581,7 @@
         <div><small>已复核</small><strong id="vr-reviewed">0</strong></div>
         <div><small>待复核</small><strong id="vr-pending">0</strong></div>
       </div>
-      <div class="visual-review-overview-action"><span class="result-count" id="visual-review-count">未开始</span><button id="btn-visual-review" onclick="startVisualReview()">开始画面初筛</button><button id="btn-visual-review-stop" class="btn-sec" onclick="stopVisualReview()" style="display:none">停止</button></div>
+      <div class="visual-review-overview-action"><span class="result-count" id="visual-review-count">未开始</span><button id="btn-visual-review-export" class="btn-sec" onclick="exportVisualReviewWorkbook()" style="display:none">导出结构化＋画面审核</button><button id="btn-visual-review" onclick="startVisualReview()">开始画面初筛</button><button id="btn-visual-review-stop" class="btn-sec" onclick="stopVisualReview()" style="display:none">停止</button></div>
     </div>
     <div id="visual-review-status" class="visual-review-status">需要使用新版本完成文案提取，才能保留原视频和时间戳。</div>
     <div id="visual-review-workspace" class="visual-review-workspace" style="display:none">
@@ -605,7 +605,7 @@
       </div>
       <aside class="visual-review-inspector">
         <div class="visual-review-ai-result"><strong>AI 初筛依据</strong><span id="visual-review-confidence"></span><p id="visual-review-reason">选择一个疑似片段后显示判断依据。</p><ul id="visual-review-evidence"></ul></div>
-        <div class="visual-review-human"><strong>人工标签</strong><div id="visual-review-types" class="visual-review-types"></div><textarea id="visual-review-note" rows="3" placeholder="补充说明（可选）"></textarea></div>
+        <div class="visual-review-human"><strong>人工标签</strong><div id="visual-review-types" class="visual-review-types"></div><label class="visual-review-field-label" for="visual-review-custom-tags">自定义标签 <span>逗号分隔，最多 8 个</span></label><input id="visual-review-custom-tags" type="text" placeholder="例如：AI 口播、虚拟场景、产品重绘"><small class="visual-review-custom-hint">每个标签最多 20 个字符，可修改或清空</small><label class="visual-review-field-label" for="visual-review-note">补充说明 <span>可选</span></label><textarea id="visual-review-note" rows="3" placeholder="记录判断依据或其他说明"></textarea></div>
         <div class="visual-review-inspector-actions"><button onclick="saveVisualReview('confirmed_ai')">确认使用 AI 素材 →</button><div><button class="btn-sec" onclick="saveVisualReview('confirmed_no_ai')">确认无 AI</button><button class="btn-sec" onclick="saveVisualReview('uncertain')">暂时跳过</button></div><small>保存后自动进入下一条待审核片段</small></div>
       </aside>
     </div>

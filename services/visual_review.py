@@ -10,6 +10,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 import openpyxl
 import requests
+from openpyxl.drawing.image import Image as SpreadsheetImage
 
 from config import (
     KIMI_API_KEY,
@@ -18,12 +19,13 @@ from config import (
     VISUAL_REVIEW_WORKERS,
 )
 from db import update_task
+from services.excel_format import beautify_worksheet
 from task_queue import _jobs
 
 
 SOURCE_MANIFEST_NAME = "visual_review_sources.json"
 REVIEW_DIR_NAME = "visual_review"
-NON_AI_THRESHOLD = 0.95
+NON_AI_THRESHOLD = 0.80
 PROMPT_VERSION = 1
 AI_TYPE_LABELS = {
     "ai_image": "AI 图片",
@@ -33,6 +35,18 @@ AI_TYPE_LABELS = {
     "ai_effect": "AI 特效/局部生成",
     "other": "其他",
 }
+AI_DECISION_LABELS = {
+    "clear_non_ai": "明确无 AI",
+    "suspected_ai": "疑似 AI",
+    "uncertain": "无法确认",
+}
+HUMAN_DECISION_LABELS = {
+    "confirmed_ai": "确认有 AI",
+    "confirmed_no_ai": "确认无 AI",
+    "uncertain": "暂时待定",
+}
+MAX_HUMAN_CUSTOM_TAGS = 8
+MAX_HUMAN_CUSTOM_TAG_LENGTH = 20
 
 _document_locks = {}
 _document_locks_guard = threading.Lock()
@@ -273,6 +287,25 @@ def _normalize_ai_type(value):
     return aliases.get(raw, raw if raw in AI_TYPE_LABELS else "")
 
 
+def _normalize_human_custom_tags(value):
+    raw_tags = value or []
+    if isinstance(raw_tags, str):
+        raw_tags = re.split(r"[,，、｜|\n]", raw_tags)
+    if not isinstance(raw_tags, (list, tuple)):
+        raise ValueError("自定义标签格式无效")
+    tags = []
+    for item in raw_tags:
+        tag = re.sub(r"\s+", " ", str(item or "")).strip()
+        if not tag or tag in tags:
+            continue
+        if len(tag) > MAX_HUMAN_CUSTOM_TAG_LENGTH:
+            raise ValueError(f"自定义标签“{tag}”超过 {MAX_HUMAN_CUSTOM_TAG_LENGTH} 个字符")
+        tags.append(tag)
+    if len(tags) > MAX_HUMAN_CUSTOM_TAGS:
+        raise ValueError(f"自定义标签最多填写 {MAX_HUMAN_CUSTOM_TAGS} 个")
+    return tags
+
+
 def parse_kimi_result(content):
     match = re.search(r"\{.*\}", str(content or ""), re.S)
     if not match:
@@ -381,6 +414,7 @@ def _classify_segment(job_dir, segment):
     result.update({
         "human_decision": "",
         "human_types": [],
+        "human_custom_tags": [],
         "human_note": "",
         "reviewed_by": "",
         "reviewed_at": "",
@@ -458,6 +492,214 @@ def summarize_review_document(document):
     }
 
 
+def _unique_values(values):
+    result = []
+    for value in values:
+        text = str(value or "").strip()
+        if text and text not in result:
+            result.append(text)
+    return result
+
+
+def _segment_final_types(segment):
+    if segment.get("human_decision") == "confirmed_no_ai":
+        return []
+    if segment.get("human_decision") == "confirmed_ai":
+        return _unique_values([
+            *(AI_TYPE_LABELS.get(value, value) for value in segment.get("human_types") or []),
+            *(segment.get("human_custom_tags") or []),
+        ])
+    return _unique_values(
+        AI_TYPE_LABELS.get(value, value) for value in segment.get("ai_types") or []
+    )
+
+
+def _segment_review_state(segment):
+    human_decision = segment.get("human_decision")
+    if human_decision:
+        return HUMAN_DECISION_LABELS.get(human_decision, human_decision)
+    if segment.get("review_status") == "auto_passed":
+        return "自动通过"
+    return "待人工审核"
+
+
+def _aggregate_review_segments(segments):
+    pending = sum(
+        item.get("review_status") == "needs_review" and not item.get("human_decision")
+        for item in segments
+    )
+    confirmed_ai = sum(item.get("human_decision") == "confirmed_ai" for item in segments)
+    suspected_ai = sum(
+        not item.get("human_decision") and item.get("ai_decision") == "suspected_ai"
+        for item in segments
+    )
+    uncertain = any(item.get("human_decision") == "uncertain" for item in segments)
+    if pending:
+        status = "待人工审核"
+    elif confirmed_ai:
+        status = "确认有 AI"
+    elif uncertain:
+        status = "人工待定"
+    else:
+        status = "无 AI"
+    return {
+        "画面审核状态": status,
+        "疑似/确认 AI 片段数": f"疑似 {suspected_ai}｜确认 {confirmed_ai}",
+        "AI 素材类型": "、".join(_unique_values(
+            value for item in segments for value in _segment_final_types(item)
+        )),
+        "人工自定义标签": "、".join(_unique_values(
+            value for item in segments for value in item.get("human_custom_tags") or []
+        )),
+        "审核人": "、".join(_unique_values(item.get("reviewed_by") for item in segments)),
+        "审核时间": max(
+            (str(item.get("reviewed_at") or "") for item in segments),
+            default="",
+        ),
+    }
+
+
+def _format_review_time(milliseconds):
+    total_ms = max(0, int(float(milliseconds or 0)))
+    minutes, remainder = divmod(total_ms, 60000)
+    seconds, millis = divmod(remainder, 1000)
+    return f"{minutes:02d}:{seconds:02d}.{millis:03d}"
+
+
+def export_review_workbook(structure_path, review_path, job_dir):
+    document = load_json(review_path)
+    segments = document.get("segments") or []
+    if not segments:
+        raise ValueError("没有可导出的画面审核结果")
+    workbook = openpyxl.load_workbook(structure_path)
+    segments_by_media = {}
+    segments_by_source_row = {}
+    for segment in segments:
+        media_id = str(segment.get("media_id") or "").strip()
+        if media_id:
+            segments_by_media.setdefault(media_id, []).append(segment)
+        segments_by_source_row.setdefault(int(segment.get("source_row") or 0), []).append(segment)
+
+    summary_columns = [
+        "画面审核状态", "疑似/确认 AI 片段数", "AI 素材类型",
+        "人工自定义标签", "审核人", "审核时间",
+    ]
+    source_row_index = 0
+    for worksheet in workbook.worksheets:
+        headers = [str(cell.value or "").strip() for cell in worksheet[1]]
+        if "文案" not in headers or "顺序拆解" not in headers:
+            continue
+        existing_columns = {header: index + 1 for index, header in enumerate(headers) if header}
+        column_indexes = {}
+        for header in summary_columns:
+            if header not in existing_columns:
+                existing_columns[header] = worksheet.max_column + 1
+                worksheet.cell(1, existing_columns[header], header)
+            column_indexes[header] = existing_columns[header]
+            worksheet.column_dimensions[openpyxl.utils.get_column_letter(existing_columns[header])].width = 20
+        media_column = existing_columns.get("素材ID")
+        for row_number in range(2, worksheet.max_row + 1):
+            media_id = str(worksheet.cell(row_number, media_column).value or "").strip() if media_column else ""
+            row_segments = segments_by_media.get(media_id) or segments_by_source_row.get(source_row_index) or []
+            summary = _aggregate_review_segments(row_segments) if row_segments else {
+                "画面审核状态": "无审核数据",
+                "疑似/确认 AI 片段数": "疑似 0｜确认 0",
+                "AI 素材类型": "",
+                "人工自定义标签": "",
+                "审核人": "",
+                "审核时间": "",
+            }
+            for header, column_index in column_indexes.items():
+                worksheet.cell(row_number, column_index, summary[header])
+            source_row_index += 1
+        beautify_worksheet(worksheet)
+        worksheet.auto_filter.ref = worksheet.dimensions
+        if media_column:
+            worksheet.column_dimensions[openpyxl.utils.get_column_letter(media_column)].hidden = True
+
+    detail_title = "结构画面审核"
+    suffix = 2
+    while detail_title in workbook.sheetnames:
+        detail_title = f"结构画面审核_{suffix}"
+        suffix += 1
+    detail = workbook.create_sheet(detail_title)
+    detail_headers = [
+        "原工作表", "视频名称", "抖音链接", "素材ID", "结构类型", "对应文案",
+        "开始时间", "结束时间", "六帧画面", "Kimi 初筛结论", "无 AI 置信度",
+        "Kimi 疑似类型", "Kimi 判断依据", "人工审核结论", "人工固定标签",
+        "人工自定义标签", "补充说明", "审核人", "审核时间", "审核状态",
+    ]
+    detail.append(detail_headers)
+    image_column = detail_headers.index("六帧画面") + 1
+    confidence_column = detail_headers.index("无 AI 置信度") + 1
+    image_row_heights = {}
+    sorted_segments = sorted(
+        segments,
+        key=lambda item: (int(item.get("source_row") or 0), int(item.get("segment_order") or 0)),
+    )
+    for segment in sorted_segments:
+        detail.append([
+            segment.get("sheet_name", ""),
+            segment.get("title", ""),
+            segment.get("source_url", ""),
+            segment.get("media_id", ""),
+            segment.get("label", ""),
+            segment.get("text", ""),
+            _format_review_time(segment.get("start_ms")),
+            _format_review_time(segment.get("end_ms")),
+            "",
+            AI_DECISION_LABELS.get(segment.get("ai_decision"), segment.get("ai_decision", "")),
+            float(segment.get("non_ai_confidence") or 0),
+            "、".join(AI_TYPE_LABELS.get(value, value) for value in segment.get("ai_types") or []),
+            "；".join(segment.get("evidence") or []) or segment.get("ai_reason", ""),
+            HUMAN_DECISION_LABELS.get(segment.get("human_decision"), "未人工审核"),
+            "、".join(AI_TYPE_LABELS.get(value, value) for value in segment.get("human_types") or []),
+            "、".join(segment.get("human_custom_tags") or []),
+            segment.get("human_note", ""),
+            segment.get("reviewed_by", ""),
+            segment.get("reviewed_at", ""),
+            _segment_review_state(segment),
+        ])
+        row_number = detail.max_row
+        detail.cell(row_number, confidence_column).number_format = "0%"
+        relative_image = segment.get("contact_sheet_relpath")
+        if relative_image:
+            try:
+                image_path = resolve_job_file(job_dir, relative_image)
+                if os.path.isfile(image_path):
+                    image = SpreadsheetImage(image_path)
+                    scale = min(320 / image.width, 180 / image.height, 1)
+                    image.width = int(image.width * scale)
+                    image.height = int(image.height * scale)
+                    image.anchor = detail.cell(row_number, image_column).coordinate
+                    detail.add_image(image)
+                    image_row_heights[row_number] = max(90, image.height * 0.75 + 6)
+            except Exception:
+                detail.cell(row_number, image_column, "拼图文件不可用")
+    beautify_worksheet(detail, header_centered=True)
+    detail.freeze_panes = "D2"
+    detail.auto_filter.ref = detail.dimensions
+    detail.column_dimensions[openpyxl.utils.get_column_letter(image_column)].width = 46
+    detail.column_dimensions[openpyxl.utils.get_column_letter(detail_headers.index("素材ID") + 1)].hidden = True
+    for row_number, row_height in image_row_heights.items():
+        detail.row_dimensions[row_number].height = row_height
+
+    base_name = os.path.splitext(os.path.basename(structure_path))[0]
+    suffix = "-画面审核.xlsx" if base_name.endswith("-结构化") else "-结构化-画面审核.xlsx"
+    output_path = os.path.join(os.path.dirname(os.path.abspath(structure_path)), base_name + suffix)
+    temp_path = output_path + ".tmp.xlsx"
+    lock = _document_lock(output_path)
+    with lock:
+        try:
+            workbook.save(temp_path)
+            os.replace(temp_path, output_path)
+        finally:
+            workbook.close()
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+    return output_path
+
+
 def run_visual_review(job_id, config):
     job = _jobs[job_id]
     queue = job["queue"]
@@ -511,6 +753,7 @@ def run_visual_review(job_id, config):
                         "ai_reason": "AI 审核或取帧失败，已转人工审核",
                         "review_status": "needs_review", "review_error": str(error),
                         "contact_sheet_relpath": "", "human_decision": "", "human_types": [],
+                        "human_custom_tags": [],
                         "human_note": "", "reviewed_by": "", "reviewed_at": "",
                     })
                 document["segments"].append(result)
@@ -549,10 +792,12 @@ def update_human_review(review_path, segment_id, payload, reviewer):
         normalized = _normalize_ai_type(item)
         if normalized and normalized not in human_types:
             human_types.append(normalized)
-    if decision == "confirmed_ai" and not human_types:
-        raise ValueError("确认有 AI 时请至少选择一种 AI 素材类型")
+    human_custom_tags = _normalize_human_custom_tags(payload.get("human_custom_tags"))
+    if decision == "confirmed_ai" and not human_types and not human_custom_tags:
+        raise ValueError("确认有 AI 时请至少选择一种 AI 素材类型或填写自定义标签")
     if decision != "confirmed_ai":
         human_types = []
+        human_custom_tags = []
     lock = _document_lock(review_path)
     with lock:
         document = load_json(review_path)
@@ -564,6 +809,7 @@ def update_human_review(review_path, segment_id, payload, reviewer):
         target.update({
             "human_decision": decision,
             "human_types": human_types,
+            "human_custom_tags": human_custom_tags,
             "human_note": str(payload.get("human_note") or "").strip()[:1000],
             "reviewed_by": reviewer,
             "reviewed_at": _now(),

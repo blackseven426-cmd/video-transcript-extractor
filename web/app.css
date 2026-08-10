@@ -1252,6 +1252,10 @@ input:focus,select:focus,textarea:focus { box-shadow:0 0 0 3px rgba(255,122,47,.
 .visual-review-types input { position:absolute; opacity:0; }
 .visual-review-types span { padding:6px 8px; display:block; color:var(--text-2); border:1px solid var(--border); border-radius:7px; background:#fff; font-size:8px; }
 .visual-review-types input:checked + span { color:#fff; border-color:var(--primary); background:var(--primary); }
+.visual-review-field-label { margin:9px 0 5px; display:flex; align-items:center; justify-content:space-between; gap:8px; color:var(--text-2); font-size:8px; font-weight:700; }
+.visual-review-field-label span { color:var(--text-3); font-size:7px; font-weight:400; }
+#visual-review-custom-tags { width:100%; }
+.visual-review-custom-hint { margin-top:4px; display:block; color:var(--text-3); font-size:7px; }
 .visual-review-human textarea { width:100%; resize:vertical; }
 .visual-review-inspector-actions { margin-top:auto; padding-top:11px; }
 .visual-review-inspector-actions > button { width:100%; }

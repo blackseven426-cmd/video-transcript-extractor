@@ -834,6 +834,7 @@ async function startVisualReview() {
   if (!confirm(`将调用 ${kimiVisualModel} 审核结构化语义段。\n${estimateText}\n后端会复用缓存，不重复计费。\n\n是否开始？`)) return;
   const button = document.getElementById('btn-visual-review');
   button.disabled = true;
+  document.getElementById('btn-visual-review-export').style.display = 'none';
   document.getElementById('visual-review-status').textContent = '正在准备原视频、时间戳和语义段…';
   try {
     const response = await fetch('/api/visual-review/start', {
@@ -922,12 +923,45 @@ async function loadVisualReview() {
     `${status}：自动通过 ${data.summary?.auto_passed || 0} 段，${data.summary?.pending || 0} 段待人工复核。`;
   document.getElementById('visual-review-workspace').style.display =
     data.status !== 'running' && visualReviewItems.length ? 'grid' : 'none';
+  document.getElementById('btn-visual-review-export').style.display =
+    data.status !== 'running' && visualReviewItems.length ? 'inline-block' : 'none';
   renderStructureVisualWorkbench();
   renderVisualReviewQueue();
   const selected = visualReviewItems.find(item => item.id === visualReviewSelectedId)
     || visualReviewItems.find(item => item.review_status === 'needs_review' && !item.human_decision)
     || visualReviewItems[0];
   if (selected) selectVisualReview(selected.id);
+}
+
+async function exportVisualReviewWorkbook() {
+  if (!visualReviewJobId) { alert('请先完成画面审核'); return; }
+  const button = document.getElementById('btn-visual-review-export');
+  const originalText = button.textContent;
+  button.disabled = true;
+  button.textContent = '正在合并…';
+  try {
+    const response = await fetch(`/api/visual-review/${visualReviewJobId}/export`);
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      throw new Error(data.error || '导出失败');
+    }
+    const disposition = response.headers.get('Content-Disposition') || '';
+    const encodedName = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+    const filename = encodedName ? decodeURIComponent(encodedName) : '结构化-画面审核.xlsx';
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.click();
+    URL.revokeObjectURL(url);
+    document.getElementById('visual-review-status').textContent = `已导出 ${filename}`;
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = originalText;
+  }
 }
 
 function setVisualReviewFilter(filter) {
@@ -952,7 +986,9 @@ function renderVisualReviewQueue() {
     return;
   }
   queue.innerHTML = sorted.map(item => {
-    const types = (item.ai_types || []).map(type => visualReviewTypeLabels[type] || type).join('、');
+    const aiTypes = (item.ai_types || []).map(type => visualReviewTypeLabels[type] || type);
+    const humanTypes = (item.human_types || []).map(type => visualReviewTypeLabels[type] || type);
+    const types = [...new Set(item.human_decision ? [...humanTypes, ...(item.human_custom_tags || [])] : aiTypes)].join('、');
     const reviewed = item.human_decision ? ' reviewed' : '';
     const active = item.id === visualReviewSelectedId ? ' active' : '';
     const badge = item.human_decision
@@ -997,22 +1033,32 @@ function selectVisualReview(segmentId) {
   document.getElementById('visual-review-types').innerHTML = Object.entries(visualReviewTypeLabels).map(([key, label]) =>
     `<label><input type="checkbox" value="${key}" ${(item.human_types || []).includes(key) ? 'checked' : ''}><span>${escHtml(label)}</span></label>`
   ).join('');
+  document.getElementById('visual-review-custom-tags').value = (item.human_custom_tags || []).join('，');
   document.getElementById('visual-review-note').value = item.human_note || '';
   const needsHuman = item.review_status === 'needs_review';
   document.querySelector('.visual-review-human').style.display = needsHuman ? '' : 'none';
   document.querySelector('.visual-review-inspector-actions').style.display = needsHuman ? '' : 'none';
 }
 
+function parseVisualReviewCustomTags(value) {
+  return [...new Set(String(value || '').split(/[,，、｜|\n]+/).map(tag => tag.trim().replace(/\s+/g, ' ')).filter(Boolean))];
+}
+
 async function saveVisualReview(decision) {
   const item = visualReviewItems.find(segment => segment.id === visualReviewSelectedId);
   if (!item) return;
   const types = [...document.querySelectorAll('#visual-review-types input:checked')].map(input => input.value);
-  if (decision === 'confirmed_ai' && !types.length) { alert('确认有 AI 时，请至少选择一种 AI 素材类型'); return; }
+  const customTags = parseVisualReviewCustomTags(document.getElementById('visual-review-custom-tags').value);
+  if (customTags.length > 8) { alert('自定义标签最多填写 8 个'); return; }
+  const longTag = customTags.find(tag => tag.length > 20);
+  if (longTag) { alert(`自定义标签“${longTag}”超过 20 个字符`); return; }
+  if (decision === 'confirmed_ai' && !types.length && !customTags.length) { alert('确认有 AI 时，请选择 AI 素材类型或填写自定义标签'); return; }
   const response = await fetch(`/api/visual-review/${visualReviewJobId}/segments/${item.id}`, {
     method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({
       human_decision: decision,
       human_types: types,
+      human_custom_tags: customTags,
       human_note: document.getElementById('visual-review-note').value.trim(),
     }),
   });

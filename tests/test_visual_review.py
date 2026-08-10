@@ -2,9 +2,11 @@ import json
 import os
 import tempfile
 import unittest
+from io import BytesIO
 from unittest.mock import patch
 
 import openpyxl
+from PIL import Image
 
 import db
 from app import app
@@ -76,7 +78,7 @@ class KimiDecisionTests(unittest.TestCase):
     def test_only_high_confidence_clear_non_ai_is_auto_passed(self):
         high = visual_review.parse_kimi_result(json.dumps({
             "decision": "clear_non_ai",
-            "non_ai_confidence": 0.97,
+            "non_ai_confidence": 0.80,
             "ai_types": [],
             "frame_quality": "sufficient",
             "evidence": ["真人实拍连续"],
@@ -84,7 +86,7 @@ class KimiDecisionTests(unittest.TestCase):
         }, ensure_ascii=False))
         low = visual_review.parse_kimi_result(json.dumps({
             "decision": "clear_non_ai",
-            "non_ai_confidence": 0.94,
+            "non_ai_confidence": 0.79,
             "ai_types": [],
             "frame_quality": "sufficient",
         }, ensure_ascii=False))
@@ -152,6 +154,39 @@ class HumanReviewPersistenceTests(unittest.TestCase):
         self.assertEqual(saved["reviewed_by"], "reviewer")
         self.assertEqual(summary["pending"], 0)
 
+    def test_confirmed_ai_accepts_editable_custom_tags(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "review.json")
+            visual_review._write_json_atomic(path, {
+                "segments": [{"id": "seg-1", "review_status": "needs_review", "human_decision": ""}],
+            })
+            visual_review.update_human_review(path, "seg-1", {
+                "human_decision": "confirmed_ai",
+                "human_types": [],
+                "human_custom_tags": "AI 口播，虚拟场景，AI 口播",
+            }, "reviewer")
+            saved = visual_review.load_json(path)["segments"][0]
+
+        self.assertEqual(saved["human_types"], [])
+        self.assertEqual(saved["human_custom_tags"], ["AI 口播", "虚拟场景"])
+
+    def test_custom_tags_enforce_count_and_length_limits(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "review.json")
+            visual_review._write_json_atomic(path, {
+                "segments": [{"id": "seg-1", "review_status": "needs_review", "human_decision": ""}],
+            })
+            with self.assertRaisesRegex(ValueError, "最多填写 8 个"):
+                visual_review.update_human_review(path, "seg-1", {
+                    "human_decision": "confirmed_ai",
+                    "human_custom_tags": [f"标签{index}" for index in range(9)],
+                }, "reviewer")
+            with self.assertRaisesRegex(ValueError, "超过 20 个字符"):
+                visual_review.update_human_review(path, "seg-1", {
+                    "human_decision": "confirmed_ai",
+                    "human_custom_tags": ["超长标签" * 6],
+                }, "reviewer")
+
 
 class VisualReviewRouteTests(unittest.TestCase):
     def setUp(self):
@@ -160,14 +195,25 @@ class VisualReviewRouteTests(unittest.TestCase):
         db.DB_PATH = os.path.join(self.temp_dir.name, "test.db")
         db.init_db()
         self.review_path = os.path.join(self.temp_dir.name, "review.json")
+        self.structure_path = os.path.join(self.temp_dir.name, "Sheet1-结构化.xlsx")
+        structure_workbook = openpyxl.Workbook()
+        structure_sheet = structure_workbook.active
+        structure_sheet.title = "结构化"
+        structure_sheet.append(["标题", "抖音链接", "文案", "顺序拆解", "素材ID"])
+        structure_sheet.append([
+            "测试视频", "https://example.com/video", "测试文案",
+            "钩子：自然画面｜买点：疑似片段", "media-1",
+        ])
+        structure_workbook.save(self.structure_path)
         self.media_path = os.path.join(self.temp_dir.name, "review_media", "media-1.mp4")
         os.makedirs(os.path.dirname(self.media_path), exist_ok=True)
         with open(self.media_path, "wb") as handle:
             handle.write(b"video-bytes")
         self.contact_path = os.path.join(self.temp_dir.name, "visual_review", "contact_sheets", "media-1", "auto.jpg")
         os.makedirs(os.path.dirname(self.contact_path), exist_ok=True)
-        with open(self.contact_path, "wb") as handle:
-            handle.write(b"jpeg-bytes")
+        Image.new("RGB", (120, 80), color=(230, 160, 90)).save(self.contact_path, format="JPEG")
+        with open(self.contact_path, "rb") as handle:
+            self.contact_bytes = handle.read()
         visual_review._write_json_atomic(self.review_path, {
             "status": "done",
             "segments": [
@@ -186,12 +232,12 @@ class VisualReviewRouteTests(unittest.TestCase):
         })
         with db.db_conn() as connection:
             connection.execute(
-                "INSERT INTO tasks(id,user,type,title,status,created_at,updated_at,total,done,out_path,job_dir) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO tasks(id,user,type,title,status,created_at,updated_at,total,done,input_path,out_path,job_dir) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     "review-job", "owner", "visual_review", "AI 画面审核", "done",
                     "2026-08-08 10:00:00", "2026-08-08 10:00:00", 2, 2,
-                    self.review_path, self.temp_dir.name,
+                    self.structure_path, self.review_path, self.temp_dir.name,
                 ),
             )
         app.config.update(TESTING=True, SECRET_KEY="test-secret")
@@ -224,12 +270,14 @@ class VisualReviewRouteTests(unittest.TestCase):
         self.assertIn("AI 画面审核工作台", response.get_data(as_text=True))
         self.assertIn("结构与画面对照", response.get_data(as_text=True))
         self.assertIn('data-vr-filter="auto_passed"', response.get_data(as_text=True))
+        self.assertIn('id="visual-review-custom-tags"', response.get_data(as_text=True))
         response.close()
 
     def test_other_user_cannot_read_review_or_media(self):
         self._login("other")
         self.assertEqual(self.client.get("/api/visual-review/review-job").status_code, 404)
         self.assertEqual(self.client.get("/api/visual-review/review-job/media/media-1").status_code, 404)
+        self.assertEqual(self.client.get("/api/visual-review/review-job/export").status_code, 404)
 
     def test_owner_can_save_human_label(self):
         self._login()
@@ -239,6 +287,57 @@ class VisualReviewRouteTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["summary"]["pending"], 0)
+
+    def test_owner_can_save_custom_human_label(self):
+        self._login()
+        response = self.client.post(
+            "/api/visual-review/review-job/segments/suspect",
+            json={
+                "human_decision": "confirmed_ai",
+                "human_types": [],
+                "human_custom_tags": ["AI 口播", "虚拟场景"],
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["segment"]["human_custom_tags"], ["AI 口播", "虚拟场景"])
+
+    def test_owner_can_export_structure_with_visual_review_details(self):
+        self._login()
+        saved = self.client.post(
+            "/api/visual-review/review-job/segments/suspect",
+            json={
+                "human_decision": "confirmed_ai",
+                "human_types": [],
+                "human_custom_tags": ["AI 口播"],
+            },
+        )
+        self.assertEqual(saved.status_code, 200)
+
+        response = self.client.get("/api/visual-review/review-job/export")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("Sheet1-%E7%BB%93%E6%9E%84%E5%8C%96-%E7%94%BB%E9%9D%A2%E5%AE%A1%E6%A0%B8.xlsx", response.headers["Content-Disposition"])
+        workbook = openpyxl.load_workbook(BytesIO(response.data))
+        structure_sheet = workbook["结构化"]
+        headers = [cell.value for cell in structure_sheet[1]]
+        self.assertEqual(
+            structure_sheet.cell(2, headers.index("画面审核状态") + 1).value,
+            "确认有 AI",
+        )
+        self.assertEqual(
+            structure_sheet.cell(2, headers.index("人工自定义标签") + 1).value,
+            "AI 口播",
+        )
+        detail_sheet = workbook["结构画面审核"]
+        self.assertEqual(detail_sheet.max_row, 3)
+        self.assertEqual(len(detail_sheet._images), 1)
+        detail_headers = [cell.value for cell in detail_sheet[1]]
+        custom_tag_values = [
+            detail_sheet.cell(row, detail_headers.index("人工自定义标签") + 1).value
+            for row in range(2, detail_sheet.max_row + 1)
+        ]
+        self.assertIn("AI 口播", custom_tag_values)
+        workbook.close()
+        response.close()
 
     def test_owner_video_preview_supports_range_requests(self):
         self._login()
@@ -254,7 +353,7 @@ class VisualReviewRouteTests(unittest.TestCase):
         self._login()
         response = self.client.get("/api/visual-review/review-job/contact/auto")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data, b"jpeg-bytes")
+        self.assertEqual(response.data, self.contact_bytes)
         response.close()
 
 
