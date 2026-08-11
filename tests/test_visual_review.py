@@ -75,35 +75,48 @@ class VisualReviewMappingTests(unittest.TestCase):
 
 
 class KimiDecisionTests(unittest.TestCase):
+    LABELS = [
+        {"id": "creative_opening", "name": "创意开屏", "description": "视觉开屏"},
+        {"id": "product_display", "name": "产品展示", "description": "产品主体画面"},
+    ]
+
     def test_only_high_confidence_clear_non_ai_is_auto_passed(self):
         high = visual_review.parse_kimi_result(json.dumps({
-            "decision": "clear_non_ai",
+            "frame_recognizable": True,
             "non_ai_confidence": 0.80,
-            "ai_types": [],
-            "frame_quality": "sufficient",
             "evidence": ["真人实拍连续"],
             "reason": "未见 AI 痕迹",
-        }, ensure_ascii=False))
+        }, ensure_ascii=False), self.LABELS)
         low = visual_review.parse_kimi_result(json.dumps({
-            "decision": "clear_non_ai",
+            "frame_recognizable": True,
             "non_ai_confidence": 0.79,
-            "ai_types": [],
-            "frame_quality": "sufficient",
-        }, ensure_ascii=False))
+        }, ensure_ascii=False), self.LABELS)
 
         self.assertEqual(high["review_status"], "auto_passed")
         self.assertEqual(low["review_status"], "needs_review")
 
-    def test_suspected_ai_type_is_normalized_for_manual_queue(self):
+    def test_low_non_ai_confidence_auto_marks_ai_and_maps_business_type(self):
         result = visual_review.parse_kimi_result(json.dumps({
-            "decision": "疑似AI",
+            "frame_recognizable": True,
             "non_ai_confidence": 18,
-            "ai_types": ["数字人", "AI 图片"],
-            "frame_quality": "sufficient",
-        }, ensure_ascii=False))
+            "suggested_ai_type": "创意开屏",
+            "alternate_ai_type": "产品展示",
+            "type_confidence": 0.76,
+        }, ensure_ascii=False), self.LABELS)
         self.assertEqual(result["ai_decision"], "suspected_ai")
-        self.assertEqual(result["ai_types"], ["digital_human", "ai_image"])
-        self.assertEqual(result["review_status"], "needs_review")
+        self.assertEqual(result["review_status"], "auto_ai")
+        self.assertEqual(result["suggested_type_id"], "creative_opening")
+        self.assertEqual(result["alternate_type_id"], "product_display")
+
+    def test_unrecognizable_frames_do_not_count_as_ai(self):
+        result = visual_review.parse_kimi_result(json.dumps({
+            "frame_recognizable": False,
+            "non_ai_confidence": 0.05,
+            "suggested_ai_type": "创意开屏",
+        }, ensure_ascii=False), self.LABELS)
+
+        self.assertEqual(result["review_status"], "unrecognized")
+        self.assertEqual(result["ai_decision"], "uncertain")
 
     def test_kimi_request_uses_visual_input_json_mode_and_disables_thinking(self):
         class Response:
@@ -112,8 +125,8 @@ class KimiDecisionTests(unittest.TestCase):
             @staticmethod
             def json():
                 return {"choices": [{"message": {"content": json.dumps({
-                    "decision": "uncertain", "non_ai_confidence": 0.5,
-                    "ai_types": [], "frame_quality": "insufficient",
+                    "frame_recognizable": True, "non_ai_confidence": 0.5,
+                    "suggested_ai_type": "产品展示",
                 })}}]}
 
         with tempfile.TemporaryDirectory() as folder:
@@ -123,7 +136,11 @@ class KimiDecisionTests(unittest.TestCase):
             with patch.object(visual_review, "KIMI_API_KEY", "test-key"), patch.object(
                 visual_review.requests, "post", return_value=Response()
             ) as post:
-                visual_review.call_kimi(image_path, {"label": "钩子", "text": "测试文案"})
+                visual_review.call_kimi(
+                    image_path,
+                    {"label": "钩子", "text": "测试文案"},
+                    labels=self.LABELS,
+                )
 
         payload = post.call_args.kwargs["json"]
         self.assertEqual(payload["model"], "kimi-k2.6")
@@ -133,6 +150,16 @@ class KimiDecisionTests(unittest.TestCase):
 
 
 class HumanReviewPersistenceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.original_db_path = db.DB_PATH
+        db.DB_PATH = os.path.join(self.temp_dir.name, "test.db")
+        db.init_db()
+
+    def tearDown(self):
+        db.DB_PATH = self.original_db_path
+        self.temp_dir.cleanup()
+
     def test_confirmed_ai_requires_type_and_is_persisted(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "review.json")
@@ -145,47 +172,92 @@ class HumanReviewPersistenceTests(unittest.TestCase):
                 }, "reviewer")
             _segment, summary = visual_review.update_human_review(path, "seg-1", {
                 "human_decision": "confirmed_ai",
-                "human_types": ["AI 图片"],
+                "human_types": ["创意开屏"],
                 "human_note": "人物边缘异常",
             }, "reviewer")
             saved = visual_review.load_json(path)["segments"][0]
 
-        self.assertEqual(saved["human_types"], ["ai_image"])
+        self.assertEqual(saved["human_types"], ["creative_opening"])
         self.assertEqual(saved["reviewed_by"], "reviewer")
         self.assertEqual(summary["pending"], 0)
 
-    def test_confirmed_ai_accepts_editable_custom_tags(self):
+    def test_unknown_or_disabled_type_is_rejected(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "review.json")
             visual_review._write_json_atomic(path, {
                 "segments": [{"id": "seg-1", "review_status": "needs_review", "human_decision": ""}],
+            })
+            with self.assertRaisesRegex(ValueError, "至少选择一种"):
+                visual_review.update_human_review(path, "seg-1", {
+                    "human_decision": "confirmed_ai",
+                    "human_types": ["旧技术类型"],
+                }, "reviewer")
+
+    def test_auto_ai_segment_accepts_final_type_and_records_action(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "review.json")
+            visual_review._write_json_atomic(path, {
+                "segments": [{"id": "seg-1", "review_status": "auto_ai", "human_decision": ""}],
             })
             visual_review.update_human_review(path, "seg-1", {
                 "human_decision": "confirmed_ai",
-                "human_types": [],
-                "human_custom_tags": "AI 口播，虚拟场景，AI 口播",
+                "human_types": ["product_display"],
+                "type_action": "adopted_suggestion",
             }, "reviewer")
             saved = visual_review.load_json(path)["segments"][0]
 
-        self.assertEqual(saved["human_types"], [])
-        self.assertEqual(saved["human_custom_tags"], ["AI 口播", "虚拟场景"])
+        self.assertEqual(saved["human_types"], ["product_display"])
+        self.assertEqual(saved["type_action"], "adopted_suggestion")
 
-    def test_custom_tags_enforce_count_and_length_limits(self):
+    def test_audio_human_review_is_persisted(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "review.json")
             visual_review._write_json_atomic(path, {
-                "segments": [{"id": "seg-1", "review_status": "needs_review", "human_decision": ""}],
+                "segments": [],
+                "audio_reviews": [{"media_id": "media-1", "status": "suspected_ai"}],
             })
-            with self.assertRaisesRegex(ValueError, "最多填写 8 个"):
-                visual_review.update_human_review(path, "seg-1", {
-                    "human_decision": "confirmed_ai",
-                    "human_custom_tags": [f"标签{index}" for index in range(9)],
-                }, "reviewer")
-            with self.assertRaisesRegex(ValueError, "超过 20 个字符"):
-                visual_review.update_human_review(path, "seg-1", {
-                    "human_decision": "confirmed_ai",
-                    "human_custom_tags": ["超长标签" * 6],
-                }, "reviewer")
+            _item, summary = visual_review.update_audio_review(path, "media-1", {
+                "human_decision": "confirmed_ai", "human_note": "试听为合成音",
+            }, "reviewer")
+            saved = visual_review.load_json(path)["audio_reviews"][0]
+
+        self.assertEqual(saved["human_decision"], "confirmed_ai")
+        self.assertEqual(saved["reviewed_by"], "reviewer")
+        self.assertEqual(summary["audio"]["confirmed_ai"], 1)
+
+
+class AudioScreeningTests(unittest.TestCase):
+    SEGMENTS = [{
+        "media_id": "media-1", "title": "测试视频", "media_relpath": "review_media/media-1.mp4",
+        "mapping_status": "mapped", "start_ms": 0, "end_ms": 3000,
+    }, {
+        "media_id": "media-1", "title": "测试视频", "media_relpath": "review_media/media-1.mp4",
+        "mapping_status": "mapped", "start_ms": 4000, "end_ms": 7000,
+    }, {
+        "media_id": "media-1", "title": "测试视频", "media_relpath": "review_media/media-1.mp4",
+        "mapping_status": "mapped", "start_ms": 8000, "end_ms": 11000,
+    }]
+
+    def test_missing_local_model_is_reported_without_fake_score(self):
+        with patch.object(visual_review, "VISUAL_REVIEW_AUDIO_COMMAND", ""):
+            reviews = visual_review.build_audio_reviews("/tmp/job", self.SEGMENTS)
+
+        self.assertEqual(reviews[0]["status"], "not_configured")
+        self.assertIsNone(reviews[0]["ai_probability"])
+
+    def test_local_detector_uses_three_samples_and_marks_suspected_ai(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+            visual_review, "VISUAL_REVIEW_AUDIO_COMMAND", "detector"
+        ), patch.object(
+            visual_review, "_extract_audio_sample"
+        ) as extract, patch.object(
+            visual_review, "_run_audio_detector", side_effect=[0.18, 0.82, 0.27]
+        ):
+            reviews = visual_review.build_audio_reviews(folder, self.SEGMENTS)
+
+        self.assertEqual(extract.call_count, 3)
+        self.assertEqual(reviews[0]["status"], "suspected_ai")
+        self.assertEqual(reviews[0]["ai_probability"], 0.82)
 
 
 class VisualReviewRouteTests(unittest.TestCase):
@@ -221,14 +293,24 @@ class VisualReviewRouteTests(unittest.TestCase):
                     "id": "auto", "media_id": "media-1", "media_relpath": "review_media/media-1.mp4",
                     "review_status": "auto_passed", "human_decision": "",
                     "contact_sheet_relpath": "visual_review/contact_sheets/media-1/auto.jpg",
+                    "source_row": 0, "segment_order": 0, "label": "钩子",
                     "text": "自然画面", "start_ms": 0, "end_ms": 1000,
+                    "suggested_type_id": "creative_opening", "type_confidence": 0.65,
                 },
                 {
                     "id": "suspect", "media_id": "media-1", "media_relpath": "review_media/media-1.mp4",
                     "review_status": "needs_review", "human_decision": "", "human_types": [],
-                    "contact_sheet_relpath": "", "text": "疑似片段", "start_ms": 0, "end_ms": 1000,
+                    "source_row": 0, "segment_order": 1, "label": "买点",
+                    "contact_sheet_relpath": "", "text": "疑似片段", "start_ms": 1000, "end_ms": 2000,
+                    "suggested_type_id": "product_display", "type_confidence": 0.82,
                 },
             ],
+            "audio_reviews": [{
+                "media_id": "media-1", "media_relpath": "review_media/media-1.mp4",
+                "status": "suspected_ai", "human_decision": "",
+                "samples": [{"start_ms": 0, "end_ms": 1000, "label": "样本 1"}],
+                "reason": "本地模型检测到疑似 AI 配音",
+            }],
         })
         with db.db_conn() as connection:
             connection.execute(
@@ -259,6 +341,8 @@ class VisualReviewRouteTests(unittest.TestCase):
         data = response.get_json()
         self.assertEqual([item["id"] for item in data["segments"]], ["auto", "suspect"])
         self.assertEqual(data["summary"]["auto_passed"], 1)
+        self.assertEqual(data["summary"]["audio"]["needs_review"], 1)
+        self.assertEqual(data["audio_type_label"], "AI音频")
         self.assertNotIn("media_relpath", data["segments"][0])
         self.assertNotIn("contact_sheet_relpath", data["segments"][0])
         self.assertTrue(data["segments"][0]["contact_sheet_url"].endswith("/contact/auto"))
@@ -270,7 +354,9 @@ class VisualReviewRouteTests(unittest.TestCase):
         self.assertIn("AI 画面审核工作台", response.get_data(as_text=True))
         self.assertIn("结构与画面对照", response.get_data(as_text=True))
         self.assertIn('data-vr-filter="auto_passed"', response.get_data(as_text=True))
-        self.assertIn('id="visual-review-custom-tags"', response.get_data(as_text=True))
+        self.assertIn('id="visual-review-type-select"', response.get_data(as_text=True))
+        self.assertIn('id="visual-review-audio-state"', response.get_data(as_text=True))
+        self.assertIn('id="btn-ai-type-manager"', response.get_data(as_text=True))
         response.close()
 
     def test_other_user_cannot_read_review_or_media(self):
@@ -288,18 +374,51 @@ class VisualReviewRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()["summary"]["pending"], 0)
 
-    def test_owner_can_save_custom_human_label(self):
+    def test_owner_can_save_admin_managed_ai_type(self):
         self._login()
         response = self.client.post(
             "/api/visual-review/review-job/segments/suspect",
             json={
                 "human_decision": "confirmed_ai",
-                "human_types": [],
-                "human_custom_tags": ["AI 口播", "虚拟场景"],
+                "human_types": ["creative_opening"],
             },
         )
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.get_json()["segment"]["human_custom_tags"], ["AI 口播", "虚拟场景"])
+        self.assertEqual(response.get_json()["segment"]["human_types"], ["creative_opening"])
+
+    def test_only_admin_can_manage_ai_type_labels(self):
+        self._login()
+        response = self.client.post(
+            "/api/visual-review/labels",
+            json={"name": "新品类", "description": "测试标签"},
+        )
+        self.assertEqual(response.status_code, 403)
+
+        self._login("admin")
+        created = self.client.post(
+            "/api/visual-review/labels",
+            json={"name": "新品类", "description": "测试标签"},
+        )
+        self.assertEqual(created.status_code, 200)
+        new_label = next(item for item in created.get_json()["labels"] if item["name"] == "新品类")
+        updated = self.client.patch(
+            f"/api/visual-review/labels/{new_label['id']}",
+            json={"name": "新品类已改", "enabled": False},
+        )
+        self.assertEqual(updated.status_code, 200)
+        changed = next(item for item in updated.get_json()["labels"] if item["id"] == new_label["id"])
+        self.assertEqual(changed["name"], "新品类已改")
+        self.assertFalse(changed["enabled"])
+
+    def test_owner_can_confirm_ai_audio(self):
+        self._login()
+        response = self.client.post(
+            "/api/visual-review/review-job/audio/media-1",
+            json={"human_decision": "confirmed_ai", "human_note": "试听为合成音"},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["audio_review"]["human_decision"], "confirmed_ai")
+        self.assertEqual(response.get_json()["summary"]["audio"]["confirmed_ai"], 1)
 
     def test_owner_can_export_structure_with_visual_review_details(self):
         self._login()
@@ -307,35 +426,39 @@ class VisualReviewRouteTests(unittest.TestCase):
             "/api/visual-review/review-job/segments/suspect",
             json={
                 "human_decision": "confirmed_ai",
-                "human_types": [],
-                "human_custom_tags": ["AI 口播"],
+                "human_types": ["creative_opening"],
             },
         )
         self.assertEqual(saved.status_code, 200)
+        audio_saved = self.client.post(
+            "/api/visual-review/review-job/audio/media-1",
+            json={"human_decision": "confirmed_ai"},
+        )
+        self.assertEqual(audio_saved.status_code, 200)
 
         response = self.client.get("/api/visual-review/review-job/export")
         self.assertEqual(response.status_code, 200)
         self.assertIn("Sheet1-%E7%BB%93%E6%9E%84%E5%8C%96-%E7%94%BB%E9%9D%A2%E5%AE%A1%E6%A0%B8.xlsx", response.headers["Content-Disposition"])
         workbook = openpyxl.load_workbook(BytesIO(response.data))
-        structure_sheet = workbook["结构化"]
-        headers = [cell.value for cell in structure_sheet[1]]
+        self.assertIn("文案", workbook.sheetnames)
+        self.assertIn("AI类型统计", workbook.sheetnames)
+        self.assertNotIn("结构画面审核", workbook.sheetnames)
+        main = workbook["文案"]
         self.assertEqual(
-            structure_sheet.cell(2, headers.index("画面审核状态") + 1).value,
-            "确认有 AI",
+            [cell.value for cell in main[1]],
+            [
+                "品牌", "产品", "视频标题", "抖音链接", "完整文案", "结构", "对应文案",
+                "语音时间段", "六帧画面", "片段是否 AI", "AI类型", "审核状态",
+                "AI音频判断", "AI类型（整条素材汇总）",
+            ],
         )
-        self.assertEqual(
-            structure_sheet.cell(2, headers.index("人工自定义标签") + 1).value,
-            "AI 口播",
-        )
-        detail_sheet = workbook["结构画面审核"]
-        self.assertEqual(detail_sheet.max_row, 3)
-        self.assertEqual(len(detail_sheet._images), 1)
-        detail_headers = [cell.value for cell in detail_sheet[1]]
-        custom_tag_values = [
-            detail_sheet.cell(row, detail_headers.index("人工自定义标签") + 1).value
-            for row in range(2, detail_sheet.max_row + 1)
-        ]
-        self.assertIn("AI 口播", custom_tag_values)
+        self.assertEqual(main["K3"].value, "创意开屏")
+        self.assertEqual(main["M2"].value, "确认 AI 音频")
+        self.assertIn("创意开屏", main["N2"].value)
+        self.assertIn("AI音频", main["N2"].value)
+        self.assertEqual(len(main._images), 1)
+        self.assertTrue(main.data_validations.dataValidation)
+        self.assertEqual(workbook["_AI类型字典"].sheet_state, "veryHidden")
         workbook.close()
         response.close()
 

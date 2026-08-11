@@ -570,16 +570,17 @@
   <section id="view-visual-review" class="visual-review-view" style="display:none">
     <div class="visual-review-topbar">
       <div><button class="btn-soft" onclick="switchView('structure')">← 返回结构化</button><span><small>文案工作台 / 结构化结果</small><strong>AI 画面审核工作台</strong></span></div>
-      <span>Kimi 视觉模型 <b id="visual-review-model-name">Kimi K2.6</b></span>
+      <div><span>Kimi 视觉模型 <b id="visual-review-model-name">Kimi K2.6</b></span><button id="btn-ai-type-manager" class="btn-soft" onclick="openAiTypeManager()" style="display:none">AI类型管理</button></div>
     </div>
     <div class="visual-review-overview">
       <div><small>VISUAL REVIEW</small><h2>画面与结构逐段核对</h2><p>全部六帧画面可查看，明确无 AI 的片段无需人工操作。</p></div>
       <div id="visual-review-summary" class="visual-review-summary" style="display:none">
         <div><small>总语义段</small><strong id="vr-total">0</strong></div>
-        <div class="pass"><small>自动通过</small><strong id="vr-auto">0</strong></div>
-        <div class="warn"><small>需人工</small><strong id="vr-needs">0</strong></div>
+        <div class="pass"><small>自动无 AI</small><strong id="vr-auto">0</strong></div>
+        <div class="warn"><small>自动有 AI</small><strong id="vr-auto-ai">0</strong></div>
+        <div><small>待人工</small><strong id="vr-pending">0</strong></div>
+        <div><small>无法识别</small><strong id="vr-unrecognized">0</strong></div>
         <div><small>已复核</small><strong id="vr-reviewed">0</strong></div>
-        <div><small>待复核</small><strong id="vr-pending">0</strong></div>
       </div>
       <div class="visual-review-overview-action"><span class="result-count" id="visual-review-count">未开始</span><button id="btn-visual-review-export" class="btn-sec" onclick="exportVisualReviewWorkbook()" style="display:none">导出结构化＋画面审核</button><button id="btn-visual-review" onclick="startVisualReview()">开始画面初筛</button><button id="btn-visual-review-stop" class="btn-sec" onclick="stopVisualReview()" style="display:none">停止</button></div>
     </div>
@@ -588,9 +589,11 @@
       <div class="visual-review-queue-panel">
         <div class="visual-review-queue-head"><div><strong>画面片段队列</strong><small id="vr-queue-caption">0 条待审核</small></div><button class="copy-btn" onclick="loadVisualReview()">刷新</button></div>
         <div class="visual-review-filters">
-          <button class="active" data-vr-filter="needs_review" onclick="setVisualReviewFilter('needs_review')">疑似 AI</button>
+          <button class="active" data-vr-filter="pending" onclick="setVisualReviewFilter('pending')">待处理</button>
+          <button data-vr-filter="auto_ai" onclick="setVisualReviewFilter('auto_ai')">自动有AI</button>
           <button data-vr-filter="all" onclick="setVisualReviewFilter('all')">全部画面</button>
           <button data-vr-filter="auto_passed" onclick="setVisualReviewFilter('auto_passed')">自动通过</button>
+          <button data-vr-filter="unrecognized" onclick="setVisualReviewFilter('unrecognized')">无法识别</button>
         </div>
         <div id="visual-review-queue" class="visual-review-queue"></div>
       </div>
@@ -601,15 +604,26 @@
           <div class="visual-review-preview-grid"><div><video id="visual-review-video" controls preload="metadata"></video></div></div>
           <div class="visual-review-copy"><div><span id="visual-review-label" class="visual-review-label"></span><strong>对应文案</strong></div><p id="visual-review-text"></p></div>
           <div class="visual-review-contact-wrap"><div><strong>六帧画面证据</strong><small>均匀取样，用于快速核对画面变化</small></div><img id="visual-review-contact" alt="六帧画面证据"></div>
+          <div class="visual-review-material-types"><strong>整条素材 AI 类型汇总</strong><div id="visual-review-material-types"></div></div>
         </div>
       </div>
       <aside class="visual-review-inspector">
-        <div class="visual-review-ai-result"><strong>AI 初筛依据</strong><span id="visual-review-confidence"></span><p id="visual-review-reason">选择一个疑似片段后显示判断依据。</p><ul id="visual-review-evidence"></ul></div>
-        <div class="visual-review-human"><strong>人工标签</strong><div id="visual-review-types" class="visual-review-types"></div><label class="visual-review-field-label" for="visual-review-custom-tags">自定义标签 <span>逗号分隔，最多 8 个</span></label><input id="visual-review-custom-tags" type="text" placeholder="例如：AI 口播、虚拟场景、产品重绘"><small class="visual-review-custom-hint">每个标签最多 20 个字符，可修改或清空</small><label class="visual-review-field-label" for="visual-review-note">补充说明 <span>可选</span></label><textarea id="visual-review-note" rows="3" placeholder="记录判断依据或其他说明"></textarea></div>
-        <div class="visual-review-inspector-actions"><button onclick="saveVisualReview('confirmed_ai')">确认使用 AI 素材 →</button><div><button class="btn-sec" onclick="saveVisualReview('confirmed_no_ai')">确认无 AI</button><button class="btn-sec" onclick="saveVisualReview('uncertain')">暂时跳过</button></div><small>保存后自动进入下一条待审核片段</small></div>
+        <div class="visual-review-ai-result"><strong>AI画面判定</strong><span id="visual-review-confidence"></span><b id="visual-review-auto-state"></b><p id="visual-review-reason">选择一个片段后显示判断依据。</p><ul id="visual-review-evidence"></ul></div>
+        <div class="visual-review-type-suggestion"><strong>Kimi 类型建议</strong><em>仅作建议</em><div><b id="visual-review-suggested-type">未建议</b><span id="visual-review-type-confidence"></span></div><p id="visual-review-type-reason"></p><small id="visual-review-alternate-type"></small></div>
+        <div class="visual-review-human"><strong>人工确认 AI 类型</strong><label class="visual-review-field-label" for="visual-review-type-select">管理员维护的标签 <span>最终结果</span></label><select id="visual-review-type-select"></select><div class="visual-review-type-actions"><button class="btn-soft" onclick="adoptKimiType()">采用 Kimi 建议</button><button onclick="saveSelectedVisualType()">保存类型</button></div><label class="visual-review-field-label" for="visual-review-note">补充说明 <span>可选</span></label><textarea id="visual-review-note" rows="2" placeholder="记录人工判断依据"></textarea></div>
+        <div class="visual-review-audio"><div><strong>AI音频初筛</strong><span id="visual-review-audio-state">未检测</span></div><p id="visual-review-audio-reason"></p><div id="visual-review-audio-samples"></div><div class="visual-review-audio-actions"><button onclick="saveVisualAudioReview('confirmed_ai')">确认 AI 音频</button><button class="btn-sec" onclick="saveVisualAudioReview('confirmed_no_ai')">确认真人音频</button><button class="btn-sec" onclick="saveVisualAudioReview('uncertain')">暂时待定</button></div></div>
+        <div class="visual-review-inspector-actions"><button id="btn-visual-confirm-ai" onclick="saveVisualReview('confirmed_ai')">确认有 AI 并保存类型 →</button><div><button id="btn-visual-confirm-no-ai" class="btn-sec" onclick="saveVisualReview('confirmed_no_ai')">确认无 AI</button><button id="btn-visual-skip" class="btn-sec" onclick="saveVisualReview('uncertain')">暂时跳过</button></div><small>自动有 AI 的片段只需确认类型；人工结果可覆盖自动判断</small></div>
       </aside>
     </div>
   </section>
+
+  <div id="ai-type-manager-modal" class="modal-backdrop" style="display:none">
+    <div class="app-modal ai-type-manager-modal">
+      <div class="modal-head"><div><p class="eyebrow">ADMIN SETTINGS</p><h3>AI类型管理</h3></div><button onclick="closeAiTypeManager()">×</button></div>
+      <form class="ai-type-create" onsubmit="createAiTypeLabel(event)"><input name="name" placeholder="新标签名称" required maxlength="30"><input name="description" placeholder="简短判定说明"><button>新增标签</button></form>
+      <div id="ai-type-manager-list" class="ai-type-manager-list"></div>
+    </div>
+  </div>
 
   <section id="view-mix" class="mix-view" style="display:none">
     <div id="remix-root"><div class="empty-state">正在加载混剪工作台…</div></div>

@@ -1,6 +1,7 @@
 import os
 import mimetypes
 import queue
+import sqlite3
 import threading
 import time
 import uuid
@@ -11,15 +12,17 @@ from auth import user_can_access
 from config import KIMI_API_KEY, KIMI_VISION_MODEL
 from db import db_conn, get_task
 from services.visual_review import (
-    AI_TYPE_LABELS,
+    AUTO_AI_THRESHOLD,
     NON_AI_THRESHOLD,
     export_review_workbook,
+    list_ai_type_labels,
     load_json,
     prepare_review_segments,
     resolve_job_file,
     run_visual_review,
     source_manifest_path,
     summarize_review_document,
+    update_audio_review,
     update_human_review,
 )
 from task_queue import _jobs
@@ -45,6 +48,11 @@ def _review_path(task, job_id):
 
 
 def _public_document(document, job_id):
+    all_labels = list_ai_type_labels(include_disabled=True)
+    audio_type_label = next(
+        (item["name"] for item in all_labels if item.get("system_key") == "ai_audio"),
+        "AI音频",
+    )
     public_segments = []
     for segment in document.get("segments") or []:
         public = {
@@ -57,15 +65,95 @@ def _public_document(document, job_id):
             if segment.get("contact_sheet_relpath") else ""
         )
         public_segments.append(public)
+    public_audio_reviews = []
+    for review in document.get("audio_reviews") or []:
+        public = {key: value for key, value in review.items() if key != "media_relpath"}
+        public["media_url"] = f"/api/visual-review/{job_id}/media/{review.get('media_id')}"
+        public_audio_reviews.append(public)
     return {
         "job_id": job_id,
         "status": document.get("status", "unknown"),
         "model": document.get("model", ""),
         "non_ai_threshold": document.get("non_ai_threshold", NON_AI_THRESHOLD),
+        "auto_ai_threshold": document.get("auto_ai_threshold", AUTO_AI_THRESHOLD),
         "summary": summarize_review_document(document),
-        "ai_type_labels": AI_TYPE_LABELS,
+        "ai_type_labels": [item for item in all_labels if item["enabled"] and item["selectable"]],
+        "audio_type_label": audio_type_label,
         "segments": public_segments,
+        "audio_reviews": public_audio_reviews,
+        "is_admin": session.get("user") == "admin",
     }
+
+
+@visual_review_bp.route("/api/visual-review/labels")
+def visual_review_labels():
+    return jsonify({
+        "labels": list_ai_type_labels(include_disabled=session.get("user") == "admin"),
+        "is_admin": session.get("user") == "admin",
+    })
+
+
+@visual_review_bp.route("/api/visual-review/labels", methods=["POST"])
+def create_visual_review_label():
+    if session.get("user") != "admin":
+        return jsonify({"error": "仅管理员可维护 AI 类型"}), 403
+    data = request.get_json(force=True) or {}
+    name = str(data.get("name") or "").strip()
+    description = str(data.get("description") or "").strip()
+    if not name or len(name) > 30:
+        return jsonify({"error": "标签名称不能为空且最多 30 个字符"}), 400
+    label_id = uuid.uuid4().hex
+    try:
+        with db_conn() as connection:
+            next_order = connection.execute(
+                "SELECT COALESCE(MAX(sort_order),0)+10 AS value FROM ai_review_labels"
+            ).fetchone()["value"]
+            connection.execute(
+                "INSERT INTO ai_review_labels("
+                "id,name,description,sort_order,enabled,selectable,created_at,updated_at"
+                ") VALUES(?,?,?,?,1,1,?,?)",
+                (label_id, name, description[:200], int(data.get("sort_order") or next_order), _now(), _now()),
+            )
+    except sqlite3.IntegrityError:
+        return jsonify({"error": "AI 类型名称已存在"}), 409
+    return jsonify({"ok": True, "labels": list_ai_type_labels(include_disabled=True)})
+
+
+@visual_review_bp.route("/api/visual-review/labels/<label_id>", methods=["PATCH"])
+def update_visual_review_label(label_id):
+    if session.get("user") != "admin":
+        return jsonify({"error": "仅管理员可维护 AI 类型"}), 403
+    data = request.get_json(force=True) or {}
+    fields = {}
+    if "name" in data:
+        name = str(data.get("name") or "").strip()
+        if not name or len(name) > 30:
+            return jsonify({"error": "标签名称不能为空且最多 30 个字符"}), 400
+        fields["name"] = name
+    if "description" in data:
+        fields["description"] = str(data.get("description") or "").strip()[:200]
+    if "sort_order" in data:
+        try:
+            fields["sort_order"] = int(data.get("sort_order"))
+        except (TypeError, ValueError):
+            return jsonify({"error": "排序必须是整数"}), 400
+    if "enabled" in data:
+        fields["enabled"] = 1 if data.get("enabled") else 0
+    if not fields:
+        return jsonify({"error": "没有可更新的内容"}), 400
+    fields["updated_at"] = _now()
+    assignments = ",".join(f"{key}=?" for key in fields)
+    try:
+        with db_conn() as connection:
+            cursor = connection.execute(
+                f"UPDATE ai_review_labels SET {assignments} WHERE id=?",
+                (*fields.values(), label_id),
+            )
+            if not cursor.rowcount:
+                return jsonify({"error": "AI 类型不存在"}), 404
+    except sqlite3.IntegrityError:
+        return jsonify({"error": "AI 类型名称已存在"}), 409
+    return jsonify({"ok": True, "labels": list_ai_type_labels(include_disabled=True)})
 
 
 @visual_review_bp.route("/api/visual-review/start", methods=["POST"])
@@ -168,7 +256,8 @@ def visual_review_detail(job_id):
             "status": task.get("status", "running"),
             "summary": {"total": task.get("total", 0), "auto_passed": 0, "needs_review": 0, "reviewed": 0, "pending": 0},
             "segments": [],
-            "ai_type_labels": AI_TYPE_LABELS,
+            "audio_reviews": [],
+            "ai_type_labels": list_ai_type_labels(selectable_only=True),
         })
     try:
         return jsonify(_public_document(load_json(path), job_id))
@@ -270,6 +359,28 @@ def save_visual_review(job_id, segment_id):
             session.get("user", ""),
         )
         return jsonify({"ok": True, "segment": segment, "summary": summary})
+    except KeyError as error:
+        return jsonify({"error": str(error)}), 404
+    except ValueError as error:
+        return jsonify({"error": str(error)}), 400
+
+
+@visual_review_bp.route("/api/visual-review/<job_id>/audio/<media_id>", methods=["POST"])
+def save_visual_audio_review(job_id, media_id):
+    task = _review_task(job_id)
+    if not task:
+        return jsonify({"error": "审核任务不存在"}), 404
+    path = _review_path(task, job_id)
+    if not path or not os.path.isfile(path):
+        return jsonify({"error": "审核结果不存在"}), 404
+    try:
+        audio_review, summary = update_audio_review(
+            path,
+            media_id,
+            request.get_json(force=True) or {},
+            session.get("user", ""),
+        )
+        return jsonify({"ok": True, "audio_review": audio_review, "summary": summary})
     except KeyError as error:
         return jsonify({"error": str(error)}), 404
     except ValueError as error:

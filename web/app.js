@@ -14,8 +14,9 @@ let lastAnalysis = null;
 let struJobId = null, struEs = null, struCount = 0, struTotal = 0;
 let hasKimiVisual = false, kimiVisualModel = 'kimi-k2.6';
 let visualReviewJobId = null, visualReviewEs = null, visualReviewItems = [];
-let visualReviewSelectedId = null, visualReviewTypeLabels = {};
-let visualReviewFilter = 'needs_review';
+let visualReviewSelectedId = null, visualReviewTypeLabels = [], visualReviewAudioItems = [];
+let visualReviewAudioTypeLabel = 'AI音频';
+let visualReviewFilter = 'pending', currentUserIsAdmin = false;
 let structureRows = [], structureVisualSelectedKey = '';
 let extractInputMode = 'links', localVideoFiles = [];
 const STRUCTURE_FIELDS = ['钩子','痛点','功效','买点','促单'];
@@ -41,6 +42,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     hasYgjToken = !!cfg.has_ygj_token;
     hasKimiVisual = !!cfg.kimi_visual_enabled;
     kimiVisualModel = cfg.kimi_visual_model || 'kimi-k2.6';
+    currentUserIsAdmin = !!cfg.is_admin;
     document.getElementById('user-label').textContent = cfg.current_user;
     document.getElementById('sidebar-user-label').textContent = cfg.current_user || '用户';
     document.getElementById('home-user-name').textContent = cfg.current_user || '创作者';
@@ -58,6 +60,8 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (cfg.is_admin) {
       document.getElementById('tab-users').style.display = '';
       document.getElementById('header-users').style.display = '';
+      const typeManager = document.getElementById('btn-ai-type-manager');
+      if (typeManager) typeManager.style.display = '';
     }
     if (cfg.script_gen_enabled) {
       loadProfiles();
@@ -677,8 +681,9 @@ function structureVisualState(segment) {
   if (segment.human_decision === 'confirmed_no_ai') return {label:'人工：无 AI', className:''};
   if (segment.human_decision === 'uncertain') return {label:'人工：待定', className:'pending'};
   if (segment.review_status === 'auto_passed') return {label:'无 AI', className:''};
-  if (segment.ai_decision === 'suspected_ai') return {label:'疑似 AI', className:'suspect'};
-  return {label:'无法确认', className:'pending'};
+  if (segment.review_status === 'auto_ai') return {label:'自动：有 AI', className:'suspect'};
+  if (segment.review_status === 'unrecognized') return {label:'无法识别', className:'error'};
+  return {label:'待人工确认', className:'pending'};
 }
 
 function renderStructureVisualWorkbench() {
@@ -900,14 +905,15 @@ function updateVisualReviewSummary(summary) {
   document.getElementById('visual-review-summary').style.display = 'grid';
   document.getElementById('vr-total').textContent = summary.total || 0;
   document.getElementById('vr-auto').textContent = summary.auto_passed || 0;
-  document.getElementById('vr-needs').textContent = summary.needs_review || 0;
+  document.getElementById('vr-auto-ai').textContent = summary.auto_ai || 0;
   document.getElementById('vr-reviewed').textContent = summary.reviewed || 0;
   document.getElementById('vr-pending').textContent = summary.pending || 0;
+  document.getElementById('vr-unrecognized').textContent = summary.unrecognized || 0;
   document.getElementById('visual-review-count').textContent = `${summary.pending || 0} 待人工`;
   const entryCount = document.getElementById('visual-review-entry-count');
   const entryStatus = document.getElementById('visual-review-entry-status');
   if (entryCount) entryCount.textContent = `${summary.pending || 0} 待审核`;
-  if (entryStatus) entryStatus.textContent = `自动通过 ${summary.auto_passed || 0} 段，已复核 ${summary.reviewed || 0} 段。`;
+  if (entryStatus) entryStatus.textContent = `自动无 AI ${summary.auto_passed || 0} 段，自动有 AI ${summary.auto_ai || 0} 段。`;
 }
 
 async function loadVisualReview() {
@@ -916,11 +922,13 @@ async function loadVisualReview() {
   const data = await response.json();
   if (!response.ok || data.error) throw new Error(data.error || '读取画面审核结果失败');
   visualReviewItems = data.segments || [];
-  visualReviewTypeLabels = data.ai_type_labels || {};
+  visualReviewAudioItems = data.audio_reviews || [];
+  visualReviewTypeLabels = data.ai_type_labels || [];
+  visualReviewAudioTypeLabel = data.audio_type_label || 'AI音频';
   updateVisualReviewSummary(data.summary);
   const status = data.status === 'running' ? 'AI 初筛仍在运行' : data.status === 'partial' ? '初筛已停止，以下为已保存结果' : 'AI 初筛完成';
   document.getElementById('visual-review-status').textContent =
-    `${status}：自动通过 ${data.summary?.auto_passed || 0} 段，${data.summary?.pending || 0} 段待人工复核。`;
+    `${status}：自动无 AI ${data.summary?.auto_passed || 0} 段，自动有 AI ${data.summary?.auto_ai || 0} 段，${data.summary?.pending || 0} 段待处理。`;
   document.getElementById('visual-review-workspace').style.display =
     data.status !== 'running' && visualReviewItems.length ? 'grid' : 'none';
   document.getElementById('btn-visual-review-export').style.display =
@@ -928,7 +936,7 @@ async function loadVisualReview() {
   renderStructureVisualWorkbench();
   renderVisualReviewQueue();
   const selected = visualReviewItems.find(item => item.id === visualReviewSelectedId)
-    || visualReviewItems.find(item => item.review_status === 'needs_review' && !item.human_decision)
+    || visualReviewItems.find(item => ['needs_review','auto_ai'].includes(item.review_status) && !item.human_decision)
     || visualReviewItems[0];
   if (selected) selectVisualReview(selected.id);
 }
@@ -965,7 +973,7 @@ async function exportVisualReviewWorkbook() {
 }
 
 function setVisualReviewFilter(filter) {
-  visualReviewFilter = ['needs_review','all','auto_passed'].includes(filter) ? filter : 'needs_review';
+  visualReviewFilter = ['pending','auto_ai','all','auto_passed','unrecognized'].includes(filter) ? filter : 'pending';
   document.querySelectorAll('[data-vr-filter]').forEach(button => {
     button.classList.toggle('active', button.dataset.vrFilter === visualReviewFilter);
   });
@@ -976,26 +984,34 @@ function renderVisualReviewQueue() {
   const queue = document.getElementById('visual-review-queue');
   const visible = visualReviewItems.filter(item => {
     if (visualReviewFilter === 'all') return true;
+    if (visualReviewFilter === 'pending') {
+      return (item.review_status === 'needs_review' && !item.human_decision)
+        || (item.review_status === 'auto_ai' && !(item.human_types || []).length);
+    }
     return item.review_status === visualReviewFilter;
   });
   const sorted = [...visible].sort((a, b) => Number(!!a.human_decision) - Number(!!b.human_decision));
-  const pending = visualReviewItems.filter(item => item.review_status === 'needs_review' && !item.human_decision).length;
+  const pending = visualReviewItems.filter(item =>
+    (item.review_status === 'needs_review' && !item.human_decision)
+    || (item.review_status === 'auto_ai' && !(item.human_types || []).length)
+  ).length;
   document.getElementById('vr-queue-caption').textContent = `${sorted.length} 条画面 · ${pending} 条待审核`;
   if (!sorted.length) {
     queue.innerHTML = '<div class="visual-review-empty">当前筛选下没有画面片段。</div>';
     return;
   }
+  const labelMap = Object.fromEntries(visualReviewTypeLabels.map(item => [item.id, item.name]));
   queue.innerHTML = sorted.map(item => {
-    const aiTypes = (item.ai_types || []).map(type => visualReviewTypeLabels[type] || type);
-    const humanTypes = (item.human_types || []).map(type => visualReviewTypeLabels[type] || type);
-    const types = [...new Set(item.human_decision ? [...humanTypes, ...(item.human_custom_tags || [])] : aiTypes)].join('、');
+    const types = (item.human_types || []).map(type => labelMap[type] || type).join('、');
     const reviewed = item.human_decision ? ' reviewed' : '';
     const active = item.id === visualReviewSelectedId ? ' active' : '';
     const badge = item.human_decision
       ? '已复核'
       : item.review_status === 'auto_passed'
-        ? '自动通过'
-        : item.ai_decision === 'uncertain' ? '无法确认' : '疑似 AI';
+        ? '自动无 AI'
+        : item.review_status === 'auto_ai'
+          ? ((item.human_types || []).length ? '自动有 AI' : '待确认类型')
+          : item.review_status === 'unrecognized' ? '无法识别' : '待人工确认';
     return `<button class="visual-review-queue-item${reviewed}${active}" onclick="selectVisualReview('${item.id}')">
       <span><b>${escHtml(item.label || '片段')}</b><i>${escHtml(badge)}</i></span>
       <strong>${escHtml(item.title || '视频')}</strong>
@@ -1028,38 +1044,92 @@ function selectVisualReview(segmentId) {
   document.getElementById('visual-review-title').textContent = item.title || '视频';
   document.getElementById('visual-review-text').textContent = item.text || '';
   document.getElementById('visual-review-confidence').textContent = `无 AI 置信度 ${Math.round((item.non_ai_confidence || 0) * 100)}%`;
+  const stateLabels = {auto_passed:'自动判定无 AI',auto_ai:'自动判定有 AI',needs_review:'待人工确认',unrecognized:'无法识别'};
+  document.getElementById('visual-review-auto-state').textContent = stateLabels[item.review_status] || '待处理';
   document.getElementById('visual-review-reason').textContent = item.ai_reason || item.review_error || 'Kimi 未提供文字说明';
   document.getElementById('visual-review-evidence').innerHTML = (item.evidence || []).map(value => `<li>${escHtml(value)}</li>`).join('');
-  document.getElementById('visual-review-types').innerHTML = Object.entries(visualReviewTypeLabels).map(([key, label]) =>
-    `<label><input type="checkbox" value="${key}" ${(item.human_types || []).includes(key) ? 'checked' : ''}><span>${escHtml(label)}</span></label>`
+  const labelMap = Object.fromEntries(visualReviewTypeLabels.map(label => [label.id, label.name]));
+  const suggested = labelMap[item.suggested_type_id] || '未建议';
+  const alternate = labelMap[item.alternate_type_id] || '';
+  document.getElementById('visual-review-suggested-type').textContent = suggested;
+  document.getElementById('visual-review-type-confidence').textContent = item.suggested_type_id ? `建议可信度 ${Math.round((item.type_confidence || 0) * 100)}%` : '';
+  document.getElementById('visual-review-type-reason').textContent = item.type_reason || 'Kimi 没有给出可靠的业务类型建议。';
+  document.getElementById('visual-review-alternate-type').textContent = alternate ? `备选：${alternate}` : '';
+  const typeSelect = document.getElementById('visual-review-type-select');
+  typeSelect.innerHTML = '<option value="">请选择 AI 类型</option>' + visualReviewTypeLabels.map(label =>
+    `<option value="${escHtml(label.id)}">${escHtml(label.name)}</option>`
   ).join('');
-  document.getElementById('visual-review-custom-tags').value = (item.human_custom_tags || []).join('，');
+  typeSelect.value = (item.human_types || [])[0] || '';
   document.getElementById('visual-review-note').value = item.human_note || '';
-  const needsHuman = item.review_status === 'needs_review';
+  const needsHuman = ['needs_review','auto_ai'].includes(item.review_status);
   document.querySelector('.visual-review-human').style.display = needsHuman ? '' : 'none';
   document.querySelector('.visual-review-inspector-actions').style.display = needsHuman ? '' : 'none';
+  document.getElementById('btn-visual-confirm-ai').textContent = item.review_status === 'auto_ai' ? '保存 AI 类型并进入下一条 →' : '确认有 AI 并保存类型 →';
+
+  const materialTypes = [...new Set(visualReviewItems.filter(segment => segment.media_id === item.media_id)
+    .flatMap(segment => (segment.human_types || []).map(type => labelMap[type] || type)))];
+  const audioReview = visualReviewAudioItems.find(review => review.media_id === item.media_id);
+  if (audioReview?.human_decision === 'confirmed_ai') materialTypes.push(visualReviewAudioTypeLabel);
+  document.getElementById('visual-review-material-types').innerHTML = materialTypes.length
+    ? [...new Set(materialTypes)].map(type => `<span>${escHtml(type)}</span>`).join('')
+    : '<small>尚无已确认类型</small>';
+  renderVisualAudioReview(audioReview);
 }
 
-function parseVisualReviewCustomTags(value) {
-  return [...new Set(String(value || '').split(/[,，、｜|\n]+/).map(tag => tag.trim().replace(/\s+/g, ' ')).filter(Boolean))];
+function renderVisualAudioReview(review) {
+  const state = document.getElementById('visual-review-audio-state');
+  const reason = document.getElementById('visual-review-audio-reason');
+  const samples = document.getElementById('visual-review-audio-samples');
+  const actions = document.querySelector('.visual-review-audio-actions');
+  if (!review) {
+    state.textContent = '无审核数据'; reason.textContent = '';
+    samples.innerHTML = ''; actions.style.display = 'none'; return;
+  }
+  const humanStates = {confirmed_ai:'确认 AI 音频',confirmed_no_ai:'确认真人音频',uncertain:'暂时待定'};
+  const autoStates = {auto_passed:'自动通过',suspected_ai:'疑似 AI 音频',uncertain:'无法确认',unrecognized:'无法识别',not_configured:'本地模型未配置'};
+  state.textContent = humanStates[review.human_decision] || autoStates[review.status] || '待处理';
+  reason.textContent = review.reason || '';
+  samples.innerHTML = (review.samples || []).map((sample, index) =>
+    `<button class="visual-review-audio-sample" onclick="playVisualAudioSample(${index})"><span>▶ 片段 ${index + 1}</span><small>${vrFormatTime(sample.start_ms)}–${vrFormatTime(sample.end_ms)}</small></button>`
+  ).join('') || '<small>没有可试听的人声片段</small>';
+  actions.style.display = review.status === 'auto_passed' && !review.human_decision ? 'none' : 'grid';
 }
 
-async function saveVisualReview(decision) {
+function playVisualAudioSample(index) {
+  const item = visualReviewItems.find(segment => segment.id === visualReviewSelectedId);
+  const review = item && visualReviewAudioItems.find(audio => audio.media_id === item.media_id);
+  const sample = review?.samples?.[index];
+  const video = document.getElementById('visual-review-video');
+  if (!sample || !video) return;
+  video.currentTime = (Number(sample.start_ms) || 0) / 1000;
+  video.play().catch(() => {});
+}
+
+function adoptKimiType() {
   const item = visualReviewItems.find(segment => segment.id === visualReviewSelectedId);
   if (!item) return;
-  const types = [...document.querySelectorAll('#visual-review-types input:checked')].map(input => input.value);
-  const customTags = parseVisualReviewCustomTags(document.getElementById('visual-review-custom-tags').value);
-  if (customTags.length > 8) { alert('自定义标签最多填写 8 个'); return; }
-  const longTag = customTags.find(tag => tag.length > 20);
-  if (longTag) { alert(`自定义标签“${longTag}”超过 20 个字符`); return; }
-  if (decision === 'confirmed_ai' && !types.length && !customTags.length) { alert('确认有 AI 时，请选择 AI 素材类型或填写自定义标签'); return; }
+  if (!item.suggested_type_id) { alert('Kimi 没有给出可采用的类型建议'); return; }
+  document.getElementById('visual-review-type-select').value = item.suggested_type_id;
+  saveVisualReview('confirmed_ai', 'adopted_suggestion');
+}
+
+function saveSelectedVisualType() {
+  saveVisualReview('confirmed_ai', 'manual');
+}
+
+async function saveVisualReview(decision, typeAction = 'manual') {
+  const item = visualReviewItems.find(segment => segment.id === visualReviewSelectedId);
+  if (!item) return;
+  const selectedType = document.getElementById('visual-review-type-select').value;
+  const types = selectedType ? [selectedType] : [];
+  if (decision === 'confirmed_ai' && !types.length) { alert('确认有 AI 时，请从管理员维护的下拉框选择 AI 类型'); return; }
   const response = await fetch(`/api/visual-review/${visualReviewJobId}/segments/${item.id}`, {
     method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({
       human_decision: decision,
       human_types: types,
-      human_custom_tags: customTags,
       human_note: document.getElementById('visual-review-note').value.trim(),
+      type_action: typeAction,
     }),
   });
   const data = await response.json();
@@ -1068,9 +1138,81 @@ async function saveVisualReview(decision) {
   updateVisualReviewSummary(data.summary);
   renderVisualReviewQueue();
   renderStructureVisualWorkbench();
-  const next = visualReviewItems.find(segment => segment.review_status === 'needs_review' && !segment.human_decision);
+  const next = visualReviewItems.find(segment =>
+    (segment.review_status === 'needs_review' && !segment.human_decision)
+    || (segment.review_status === 'auto_ai' && !(segment.human_types || []).length)
+  );
   if (next) selectVisualReview(next.id);
-  else document.getElementById('visual-review-status').textContent = '所有疑似项均已完成人工复核。';
+  else document.getElementById('visual-review-status').textContent = '所有画面待处理项均已完成。';
+}
+
+async function saveVisualAudioReview(decision) {
+  const item = visualReviewItems.find(segment => segment.id === visualReviewSelectedId);
+  const review = item && visualReviewAudioItems.find(audio => audio.media_id === item.media_id);
+  if (!review) return;
+  const response = await fetch(`/api/visual-review/${visualReviewJobId}/audio/${encodeURIComponent(review.media_id)}`, {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({human_decision: decision}),
+  });
+  const data = await response.json();
+  if (!response.ok || data.error) { alert(data.error || '保存音频审核失败'); return; }
+  Object.assign(review, data.audio_review || {});
+  updateVisualReviewSummary(data.summary);
+  selectVisualReview(item.id);
+}
+
+async function openAiTypeManager() {
+  if (!currentUserIsAdmin) return;
+  const response = await fetch('/api/visual-review/labels');
+  const data = await response.json();
+  if (!response.ok || data.error) { alert(data.error || '读取 AI 类型失败'); return; }
+  renderAiTypeManager(data.labels || []);
+  document.getElementById('ai-type-manager-modal').style.display = 'flex';
+}
+
+function closeAiTypeManager() {
+  document.getElementById('ai-type-manager-modal').style.display = 'none';
+}
+
+function renderAiTypeManager(labels) {
+  document.getElementById('ai-type-manager-list').innerHTML = labels.map(label => `
+    <div class="ai-type-manager-row" data-label-id="${escHtml(label.id)}">
+      <input name="name" value="${escHtml(label.name)}" maxlength="30">
+      <input name="description" value="${escHtml(label.description || '')}" placeholder="判定说明">
+      <input name="sort_order" type="number" value="${Number(label.sort_order) || 0}">
+      <label><input name="enabled" type="checkbox" ${label.enabled ? 'checked' : ''}> 启用</label>
+      <button class="btn-soft" onclick="saveAiTypeLabel('${escHtml(label.id)}')">保存</button>
+    </div>`).join('');
+}
+
+async function createAiTypeLabel(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const response = await fetch('/api/visual-review/labels', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({name:form.name.value.trim(), description:form.description.value.trim()}),
+  });
+  const data = await response.json();
+  if (!response.ok || data.error) { alert(data.error || '新增标签失败'); return; }
+  form.reset(); renderAiTypeManager(data.labels || []);
+}
+
+async function saveAiTypeLabel(labelId) {
+  const row = document.querySelector(`[data-label-id="${CSS.escape(labelId)}"]`);
+  if (!row) return;
+  const response = await fetch(`/api/visual-review/labels/${encodeURIComponent(labelId)}`, {
+    method:'PATCH', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({
+      name:row.querySelector('[name="name"]').value.trim(),
+      description:row.querySelector('[name="description"]').value.trim(),
+      sort_order:Number(row.querySelector('[name="sort_order"]').value) || 0,
+      enabled:row.querySelector('[name="enabled"]').checked,
+    }),
+  });
+  const data = await response.json();
+  if (!response.ok || data.error) { alert(data.error || '保存标签失败'); return; }
+  renderAiTypeManager(data.labels || []);
+  if (visualReviewJobId) loadVisualReview().catch(() => {});
 }
 
 // ── 脚本生成 ──

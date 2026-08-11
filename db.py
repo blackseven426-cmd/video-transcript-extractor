@@ -73,6 +73,43 @@ def migrate_workspace_paths():
 def init_db():
     with db_conn() as conn:
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS ai_review_labels (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                description TEXT NOT NULL DEFAULT '',
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                selectable INTEGER NOT NULL DEFAULT 1,
+                system_key TEXT UNIQUE,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
+        default_ai_labels = [
+            ("activity_micro_drama", "活动类微剧情", "围绕促销、节日或品牌活动展开的微剧情", 10, 1, None),
+            ("efficacy_micro_drama", "功效类微剧情", "通过剧情展示产品功效、使用变化或效果证明", 20, 1, None),
+            ("celebrity_ai", "明星AI", "使用明星形象、相似人物或明星相关生成画面", 30, 1, None),
+            ("pain_science", "痛点/微观科普", "放大问题痛点，或使用微观、原理和科普类生成画面", 40, 1, None),
+            ("long_story", "长剧情", "以连续人物关系和较完整故事推进为主要内容", 50, 1, None),
+            ("persona_talking", "人设口播", "以固定人物、人设或数字人口播为主要表达", 60, 1, None),
+            ("beautiful_display", "美好展示", "以理想状态、氛围感或审美展示为主要画面", 70, 1, None),
+            ("product_on_face", "产品上脸", "产品在面部、头发或身体上的使用展示", 80, 1, None),
+            ("product_display", "产品展示", "以产品包装、质地、成分或使用方式为主体", 90, 1, None),
+            ("scent_image", "气味图片", "用花果、香气、粒子或联想画面表达气味", 100, 1, None),
+            ("live_photo", "live图", "静态照片带有轻微动态、景深或局部运动效果", 110, 1, None),
+            ("creative_opening", "创意开屏", "用于前几秒吸引注意力的生成式开屏或视觉钩子", 120, 1, None),
+            ("activity_talking", "活动口播", "围绕活动机制、优惠或节点进行口播", 130, 1, None),
+            ("ai_audio", "AI音频", "AI 配音、TTS 合成语音或克隆人声", 140, 0, "ai_audio"),
+        ]
+        now = _now()
+        for label_id, name, description, sort_order, selectable, system_key in default_ai_labels:
+            conn.execute(
+                "INSERT OR IGNORE INTO ai_review_labels("
+                "id,name,description,sort_order,enabled,selectable,system_key,created_at,updated_at"
+                ") VALUES(?,?,?,?,1,?,?,?,?)",
+                (label_id, name, description, sort_order, selectable, system_key, now, now),
+            )
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS tasks (
                 id TEXT PRIMARY KEY,
                 user TEXT NOT NULL,

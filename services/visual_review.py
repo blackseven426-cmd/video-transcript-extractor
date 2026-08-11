@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import threading
 import time
@@ -11,14 +12,20 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import openpyxl
 import requests
 from openpyxl.drawing.image import Image as SpreadsheetImage
+from openpyxl.formatting.rule import FormulaRule
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.worksheet.datavalidation import DataValidation
 
 from config import (
     KIMI_API_KEY,
     KIMI_API_BASE,
     KIMI_VISION_MODEL,
+    VISUAL_REVIEW_AUDIO_AI_THRESHOLD,
+    VISUAL_REVIEW_AUDIO_COMMAND,
+    VISUAL_REVIEW_AUDIO_REAL_THRESHOLD,
     VISUAL_REVIEW_WORKERS,
 )
-from db import update_task
+from db import db_conn, update_task
 from services.excel_format import beautify_worksheet
 from task_queue import _jobs
 
@@ -26,15 +33,8 @@ from task_queue import _jobs
 SOURCE_MANIFEST_NAME = "visual_review_sources.json"
 REVIEW_DIR_NAME = "visual_review"
 NON_AI_THRESHOLD = 0.80
-PROMPT_VERSION = 1
-AI_TYPE_LABELS = {
-    "ai_image": "AI 图片",
-    "ai_video": "AI 生成视频",
-    "digital_human": "数字人",
-    "face_swap": "AI 换脸",
-    "ai_effect": "AI 特效/局部生成",
-    "other": "其他",
-}
+AUTO_AI_THRESHOLD = 0.30
+PROMPT_VERSION = 2
 AI_DECISION_LABELS = {
     "clear_non_ai": "明确无 AI",
     "suspected_ai": "疑似 AI",
@@ -45,8 +45,6 @@ HUMAN_DECISION_LABELS = {
     "confirmed_no_ai": "确认无 AI",
     "uncertain": "暂时待定",
 }
-MAX_HUMAN_CUSTOM_TAGS = 8
-MAX_HUMAN_CUSTOM_TAG_LENGTH = 20
 
 _document_locks = {}
 _document_locks_guard = threading.Lock()
@@ -84,6 +82,69 @@ def write_source_manifest(out_dir, records):
 def load_json(path):
     with open(path, "r", encoding="utf-8") as handle:
         return json.load(handle)
+
+
+def list_ai_type_labels(include_disabled=False, selectable_only=False):
+    clauses = []
+    if not include_disabled:
+        clauses.append("enabled=1")
+    if selectable_only:
+        clauses.append("selectable=1")
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    with db_conn() as connection:
+        rows = connection.execute(
+            "SELECT id,name,description,sort_order,enabled,selectable,system_key "
+            f"FROM ai_review_labels{where} ORDER BY sort_order,id"
+        ).fetchall()
+    return [
+        {
+            "id": row["id"],
+            "name": row["name"],
+            "description": row["description"] or "",
+            "sort_order": int(row["sort_order"] or 0),
+            "enabled": bool(row["enabled"]),
+            "selectable": bool(row["selectable"]),
+            "system_key": row["system_key"] or "",
+        }
+        for row in rows
+    ]
+
+
+def _label_maps(include_disabled=True):
+    labels = list_ai_type_labels(include_disabled=include_disabled)
+    by_id = {item["id"]: item for item in labels}
+    by_name = {item["name"].strip().lower(): item for item in labels}
+    return labels, by_id, by_name
+
+
+def _normalize_label_ids(value, selectable_only=True):
+    raw_values = value or []
+    if isinstance(raw_values, str):
+        raw_values = re.split(r"[,，、｜|\n]", raw_values)
+    if not isinstance(raw_values, (list, tuple)):
+        raise ValueError("AI 类型格式无效")
+    _labels, by_id, by_name = _label_maps(include_disabled=True)
+    normalized = []
+    for raw in raw_values:
+        text = str(raw or "").strip()
+        item = by_id.get(text) or by_name.get(text.lower())
+        if not item or not item["enabled"] or (selectable_only and not item["selectable"]):
+            continue
+        if item["id"] not in normalized:
+            normalized.append(item["id"])
+    return normalized
+
+
+def _label_names(label_ids):
+    _labels, by_id, _by_name = _label_maps(include_disabled=True)
+    return [by_id[label_id]["name"] for label_id in label_ids or [] if label_id in by_id]
+
+
+def _audio_label():
+    return next(
+        (item for item in list_ai_type_labels(include_disabled=True) if item["system_key"] == "ai_audio"),
+        None,
+    )
 
 
 def source_manifest_path(excel_path):
@@ -233,8 +294,12 @@ def prepare_review_segments(structure_path, manifest_path):
                 "source_row": row_index,
                 "sheet_name": row.get("_sheet_name", ""),
                 "media_id": record.get("media_id", ""),
-                "title": record.get("title") or source_url or f"视频 {row_index + 1}",
+                "brand": row.get("品牌", ""),
+                "product": row.get("产品", ""),
+                "title": row.get("视频标题") or row.get("标题") or record.get("title") or source_url or f"视频 {row_index + 1}",
                 "source_url": source_url or record.get("source_url", ""),
+                "full_text": row.get("完整文案") or row.get("文案", ""),
+                "ordered_structure": row.get("顺序拆解", ""),
                 "media_relpath": record.get("media_relpath", ""),
                 "label": segment.get("label", ""),
                 "text": segment.get("text", ""),
@@ -274,50 +339,11 @@ def generate_contact_sheet(video_path, start_ms, end_ms, output_path):
     return output_path
 
 
-def _normalize_ai_type(value):
-    raw = str(value or "").strip().lower()
-    aliases = {
-        "ai图片": "ai_image", "ai 图片": "ai_image", "ai_image": "ai_image",
-        "ai生成视频": "ai_video", "ai 生成视频": "ai_video", "ai_video": "ai_video",
-        "数字人": "digital_human", "digital_human": "digital_human",
-        "ai换脸": "face_swap", "ai 换脸": "face_swap", "face_swap": "face_swap",
-        "ai特效": "ai_effect", "ai 特效/局部生成": "ai_effect", "ai_effect": "ai_effect",
-        "其他": "other", "other": "other",
-    }
-    return aliases.get(raw, raw if raw in AI_TYPE_LABELS else "")
-
-
-def _normalize_human_custom_tags(value):
-    raw_tags = value or []
-    if isinstance(raw_tags, str):
-        raw_tags = re.split(r"[,，、｜|\n]", raw_tags)
-    if not isinstance(raw_tags, (list, tuple)):
-        raise ValueError("自定义标签格式无效")
-    tags = []
-    for item in raw_tags:
-        tag = re.sub(r"\s+", " ", str(item or "")).strip()
-        if not tag or tag in tags:
-            continue
-        if len(tag) > MAX_HUMAN_CUSTOM_TAG_LENGTH:
-            raise ValueError(f"自定义标签“{tag}”超过 {MAX_HUMAN_CUSTOM_TAG_LENGTH} 个字符")
-        tags.append(tag)
-    if len(tags) > MAX_HUMAN_CUSTOM_TAGS:
-        raise ValueError(f"自定义标签最多填写 {MAX_HUMAN_CUSTOM_TAGS} 个")
-    return tags
-
-
-def parse_kimi_result(content):
+def parse_kimi_result(content, labels=None):
     match = re.search(r"\{.*\}", str(content or ""), re.S)
     if not match:
         raise ValueError("Kimi 返回内容不是 JSON")
     data = json.loads(match.group())
-    decision_raw = str(data.get("decision") or data.get("status") or "").strip().lower()
-    decision_aliases = {
-        "clear_non_ai": "clear_non_ai", "no_ai": "clear_non_ai", "确认无ai": "clear_non_ai",
-        "suspected_ai": "suspected_ai", "suspected": "suspected_ai", "疑似ai": "suspected_ai",
-        "uncertain": "uncertain", "无法确认": "uncertain",
-    }
-    decision = decision_aliases.get(decision_raw, "uncertain")
     try:
         confidence = float(data.get("non_ai_confidence", data.get("confidence", 0)))
     except (TypeError, ValueError):
@@ -325,52 +351,79 @@ def parse_kimi_result(content):
     if confidence > 1:
         confidence /= 100.0
     confidence = max(0.0, min(1.0, confidence))
-    raw_types = data.get("ai_types") or []
-    if isinstance(raw_types, str):
-        raw_types = re.split(r"[,，、｜|]", raw_types)
-    ai_types = []
-    for item in raw_types:
-        normalized = _normalize_ai_type(item)
-        if normalized and normalized not in ai_types:
-            ai_types.append(normalized)
-    quality = str(data.get("frame_quality") or "sufficient").strip().lower()
-    if quality not in {"sufficient", "insufficient"}:
-        quality = "insufficient" if quality in {"差", "不足", "模糊", "不可用"} else "sufficient"
+    recognizable_value = data.get("frame_recognizable", data.get("recognizable", True))
+    if isinstance(recognizable_value, str):
+        recognizable = recognizable_value.strip().lower() not in {"0", "false", "no", "无法识别", "不可用"}
+    else:
+        recognizable = bool(recognizable_value)
+    quality = "sufficient" if recognizable else "insufficient"
     evidence = data.get("evidence") or []
     if isinstance(evidence, str):
         evidence = [evidence]
     evidence = [str(item).strip() for item in evidence if str(item).strip()][:3]
-    auto_passed = (
-        decision == "clear_non_ai"
-        and confidence >= NON_AI_THRESHOLD
-        and not ai_types
-        and quality == "sufficient"
-    )
+
+    labels = labels or []
+    by_name = {str(item.get("name") or "").strip().lower(): item for item in labels}
+    suggested_name = str(data.get("suggested_ai_type") or "").strip()
+    alternate_name = str(data.get("alternate_ai_type") or "").strip()
+    suggested = by_name.get(suggested_name.lower())
+    alternate = by_name.get(alternate_name.lower())
+    try:
+        type_confidence = float(data.get("type_confidence", 0))
+    except (TypeError, ValueError):
+        type_confidence = 0.0
+    if type_confidence > 1:
+        type_confidence /= 100.0
+    type_confidence = max(0.0, min(1.0, type_confidence))
+
+    if not recognizable:
+        decision = "uncertain"
+        review_status = "unrecognized"
+    elif confidence >= NON_AI_THRESHOLD:
+        decision = "clear_non_ai"
+        review_status = "auto_passed"
+    elif confidence < AUTO_AI_THRESHOLD:
+        decision = "suspected_ai"
+        review_status = "auto_ai"
+    else:
+        decision = "uncertain"
+        review_status = "needs_review"
     return {
         "ai_decision": decision,
         "non_ai_confidence": round(confidence, 4),
-        "ai_types": ai_types,
         "frame_quality": quality,
         "evidence": evidence,
         "ai_reason": str(data.get("reason") or "").strip(),
-        "review_status": "auto_passed" if auto_passed else "needs_review",
+        "review_status": review_status,
+        "suggested_type_id": suggested["id"] if suggested else "",
+        "alternate_type_id": alternate["id"] if alternate else "",
+        "type_confidence": round(type_confidence, 4),
+        "type_reason": str(data.get("type_reason") or "").strip(),
     }
 
 
-def call_kimi(contact_sheet, segment):
+def call_kimi(contact_sheet, segment, labels=None):
     if not KIMI_API_KEY:
         raise RuntimeError("服务器未配置 KIMI_API_KEY 或 MOONSHOT_API_KEY")
+    labels = labels or list_ai_type_labels(selectable_only=True)
     with open(contact_sheet, "rb") as handle:
         image_url = "data:image/jpeg;base64," + base64.b64encode(handle.read()).decode("ascii")
+    label_lines = "\n".join(
+        f"- {item['name']}：{item['description'] or '按标签名称判断'}"
+        for item in labels
+    )
     system_prompt = """你是短视频 AI 素材审核员。画面是一段视频按时间顺序抽取的 6 帧拼图。
 你的任务是判断这些画面是否包含 AI 生成素材。不要把普通美颜、滤镜、压缩噪点、字幕或常规剪辑误判为 AI。
-只有当全部画面自然、清晰、没有任何 AI 痕迹时才输出 clear_non_ai；有可疑迹象输出 suspected_ai；画面不足或无法可靠判断输出 uncertain。
-AI 类型只能使用：ai_image、ai_video、digital_human、face_swap、ai_effect、other。
+无法清楚看到主体、画面严重模糊或证据不足时，frame_recognizable 必须为 false。
+non_ai_confidence 表示“这些画面明确没有使用 AI 生成素材”的置信度，0 表示强烈疑似 AI，1 表示明确真人实拍。
+AI 类型只能从用户提供的业务标签中选择；不确定时留空，禁止创造新标签。类型建议仅供人工参考。
 严格输出 JSON：
-{"decision":"clear_non_ai/suspected_ai/uncertain","non_ai_confidence":0到1,"ai_types":[],"frame_quality":"sufficient/insufficient","evidence":["最多3条可见证据"],"reason":"简短结论"}。"""
+{"frame_recognizable":true,"non_ai_confidence":0到1,"suggested_ai_type":"标签原名或空字符串","alternate_ai_type":"标签原名或空字符串","type_confidence":0到1,"type_reason":"类型建议依据","evidence":["最多3条可见证据"],"reason":"AI画面判断依据"}。"""
     user_text = (
+        f"可选 AI 类型：\n{label_lines or '- 暂无可选标签'}\n\n"
         f"文案结构：{segment.get('label') or '未分类'}\n"
         f"对应文案：{str(segment.get('text') or '')[:800]}\n"
+        f"整条结构：{str(segment.get('ordered_structure') or '')[:1200]}\n"
         "请只根据画面证据完成审核。"
     )
     payload = {
@@ -398,7 +451,7 @@ AI 类型只能使用：ai_image、ai_video、digital_human、face_swap、ai_eff
             )
             if response.status_code == 200:
                 content = response.json()["choices"][0]["message"]["content"]
-                return parse_kimi_result(content)
+                return parse_kimi_result(content, labels)
             last_error = f"HTTP {response.status_code}"
             if response.status_code not in {429, 500, 502, 503, 504}:
                 break
@@ -414,7 +467,6 @@ def _classify_segment(job_dir, segment):
     result.update({
         "human_decision": "",
         "human_types": [],
-        "human_custom_tags": [],
         "human_note": "",
         "reviewed_by": "",
         "reviewed_at": "",
@@ -423,13 +475,14 @@ def _classify_segment(job_dir, segment):
         result.update({
             "ai_decision": "uncertain",
             "non_ai_confidence": 0,
-            "ai_types": [],
             "frame_quality": "insufficient",
             "evidence": [],
             "ai_reason": "结构化文案未能准确映射到 ASR 时间戳，请人工查看完整视频",
-            "review_status": "needs_review",
+            "review_status": "unrecognized",
             "review_error": "时间戳映射失败",
             "contact_sheet_relpath": "",
+            "suggested_type_id": "", "alternate_type_id": "", "type_confidence": 0,
+            "type_reason": "",
         })
         return result
     video_path = resolve_job_file(job_dir, segment.get("media_relpath"))
@@ -452,14 +505,15 @@ def _classify_segment(job_dir, segment):
         result.update({
             "ai_decision": "uncertain",
             "non_ai_confidence": 0,
-            "ai_types": [],
-            "frame_quality": "sufficient",
+            "frame_quality": "insufficient",
             "evidence": [],
-            "ai_reason": "Kimi 审核失败，已转人工审核",
-            "review_status": "needs_review",
+            "ai_reason": "Kimi 审核失败，未计入 AI 或无 AI",
+            "review_status": "unrecognized",
             "review_error": str(error),
             "contact_sheet_relpath": relative_sheet,
             "from_cache": False,
+            "suggested_type_id": "", "alternate_type_id": "", "type_confidence": 0,
+            "type_reason": "",
         })
         return result
     if not cached:
@@ -475,20 +529,171 @@ def _classify_segment(job_dir, segment):
     return result
 
 
+def _audio_sample_ranges(segments, limit=3):
+    candidates = sorted(
+        (
+            {
+                "start_ms": max(0, int(item.get("start_ms") or 0)),
+                "end_ms": max(0, int(item.get("end_ms") or 0)),
+            }
+            for item in segments
+            if item.get("mapping_status") == "mapped"
+        ),
+        key=lambda item: item["start_ms"],
+    )
+    candidates = [item for item in candidates if item["end_ms"] - item["start_ms"] >= 1000]
+    if len(candidates) <= limit:
+        selected = candidates
+    else:
+        indexes = [round(index * (len(candidates) - 1) / (limit - 1)) for index in range(limit)]
+        selected = [candidates[index] for index in indexes]
+    return [
+        {
+            "start_ms": item["start_ms"],
+            "end_ms": min(item["end_ms"], item["start_ms"] + 8000),
+        }
+        for item in selected
+    ]
+
+
+def _extract_audio_sample(video_path, sample, output_path):
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    duration = max(1.0, (sample["end_ms"] - sample["start_ms"]) / 1000.0)
+    command = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-ss", f"{sample['start_ms'] / 1000.0:.3f}", "-t", f"{duration:.3f}",
+        "-i", video_path, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le",
+        output_path,
+    ]
+    completed = subprocess.run(command, capture_output=True, text=True, timeout=60)
+    if completed.returncode != 0 or not os.path.isfile(output_path):
+        raise RuntimeError((completed.stderr or "音频样本提取失败").strip()[-500:])
+
+
+def _run_audio_detector(audio_path):
+    if not VISUAL_REVIEW_AUDIO_COMMAND:
+        raise RuntimeError("本地 AI 音频检测模型未配置")
+    parts = shlex.split(VISUAL_REVIEW_AUDIO_COMMAND)
+    if not parts:
+        raise RuntimeError("本地 AI 音频检测命令为空")
+    if any("{audio}" in part for part in parts):
+        command = [part.replace("{audio}", audio_path) for part in parts]
+    else:
+        command = [*parts, audio_path]
+    completed = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    if completed.returncode != 0:
+        raise RuntimeError((completed.stderr or completed.stdout or "音频检测失败").strip()[-500:])
+    output = (completed.stdout or "").strip()
+    try:
+        parsed = json.loads(output)
+        score = float(parsed.get("ai_probability", parsed.get("score")))
+    except (ValueError, TypeError, json.JSONDecodeError, AttributeError):
+        try:
+            score = float(output)
+        except ValueError as error:
+            raise RuntimeError("音频检测器必须输出 ai_probability JSON 或 0-1 数值") from error
+    if score > 1:
+        score /= 100.0
+    return max(0.0, min(1.0, score))
+
+
+def build_audio_reviews(job_dir, segments):
+    grouped = {}
+    for segment in segments:
+        media_id = str(segment.get("media_id") or "").strip()
+        if media_id:
+            grouped.setdefault(media_id, []).append(segment)
+    reviews = []
+    for media_id, media_segments in grouped.items():
+        first = media_segments[0]
+        samples = _audio_sample_ranges(media_segments)
+        review = {
+            "media_id": media_id,
+            "title": first.get("title", ""),
+            "media_relpath": first.get("media_relpath", ""),
+            "samples": samples,
+            "status": "not_configured" if not VISUAL_REVIEW_AUDIO_COMMAND else "unrecognized",
+            "ai_probability": None,
+            "sample_scores": [],
+            "reason": "本地 AI 音频检测模型未配置" if not VISUAL_REVIEW_AUDIO_COMMAND else "没有足够的有效人声",
+            "human_decision": "",
+            "human_note": "",
+            "reviewed_by": "",
+            "reviewed_at": "",
+        }
+        if not VISUAL_REVIEW_AUDIO_COMMAND or not samples:
+            reviews.append(review)
+            continue
+        try:
+            video_path = resolve_job_file(job_dir, first.get("media_relpath"))
+            scores = []
+            for index, sample in enumerate(samples, start=1):
+                relative_path = os.path.join(REVIEW_DIR_NAME, "audio_samples", media_id, f"sample-{index}.wav")
+                audio_path = resolve_job_file(job_dir, relative_path)
+                _extract_audio_sample(video_path, sample, audio_path)
+                scores.append(_run_audio_detector(audio_path))
+            probability = max(scores)
+            if probability >= VISUAL_REVIEW_AUDIO_AI_THRESHOLD:
+                status = "suspected_ai"
+                reason = "本地模型检测到疑似 AI 配音，需人工试听确认"
+            elif scores and all(score <= VISUAL_REVIEW_AUDIO_REAL_THRESHOLD for score in scores):
+                status = "auto_passed"
+                reason = "抽样人声均倾向真人音频"
+            else:
+                status = "uncertain"
+                reason = "不同音频样本结果不一致，需人工试听确认"
+            review.update({
+                "status": status,
+                "ai_probability": round(probability, 4),
+                "sample_scores": [round(score, 4) for score in scores],
+                "reason": reason,
+            })
+        except Exception as error:
+            review.update({"status": "unrecognized", "reason": str(error)[:500]})
+        reviews.append(review)
+    return reviews
+
+
+def _audio_review_summary(document):
+    reviews = document.get("audio_reviews") or []
+    return {
+        "total": len(reviews),
+        "auto_passed": sum(item.get("status") == "auto_passed" for item in reviews),
+        "needs_review": sum(item.get("status") in {"suspected_ai", "uncertain"} and not item.get("human_decision") for item in reviews),
+        "confirmed_ai": sum(item.get("human_decision") == "confirmed_ai" for item in reviews),
+        "unrecognized": sum(item.get("status") in {"unrecognized", "not_configured"} for item in reviews),
+    }
+
+
 def summarize_review_document(document):
     segments = document.get("segments") or []
     auto_passed = sum(item.get("review_status") == "auto_passed" for item in segments)
+    auto_ai = sum(item.get("review_status") == "auto_ai" for item in segments)
+    unrecognized = sum(item.get("review_status") == "unrecognized" for item in segments)
     needs_review = sum(item.get("review_status") == "needs_review" for item in segments)
     reviewed = sum(
-        item.get("review_status") == "needs_review" and bool(item.get("human_decision"))
+        item.get("review_status") in {"needs_review", "auto_ai"} and bool(item.get("human_decision"))
+        for item in segments
+    )
+    pending_decision = sum(
+        item.get("review_status") == "needs_review" and not item.get("human_decision")
+        for item in segments
+    )
+    pending_type = sum(
+        item.get("review_status") == "auto_ai" and not item.get("human_types")
         for item in segments
     )
     return {
         "total": len(segments),
         "auto_passed": auto_passed,
+        "auto_ai": auto_ai,
+        "unrecognized": unrecognized,
         "needs_review": needs_review,
         "reviewed": reviewed,
-        "pending": max(0, needs_review - reviewed),
+        "pending_decision": pending_decision,
+        "pending_type": pending_type,
+        "pending": pending_decision + pending_type,
+        "audio": _audio_review_summary(document),
     }
 
 
@@ -505,13 +710,8 @@ def _segment_final_types(segment):
     if segment.get("human_decision") == "confirmed_no_ai":
         return []
     if segment.get("human_decision") == "confirmed_ai":
-        return _unique_values([
-            *(AI_TYPE_LABELS.get(value, value) for value in segment.get("human_types") or []),
-            *(segment.get("human_custom_tags") or []),
-        ])
-    return _unique_values(
-        AI_TYPE_LABELS.get(value, value) for value in segment.get("ai_types") or []
-    )
+        return _unique_values(_label_names(segment.get("human_types") or []))
+    return []
 
 
 def _segment_review_state(segment):
@@ -519,7 +719,11 @@ def _segment_review_state(segment):
     if human_decision:
         return HUMAN_DECISION_LABELS.get(human_decision, human_decision)
     if segment.get("review_status") == "auto_passed":
-        return "自动通过"
+        return "自动判定无 AI"
+    if segment.get("review_status") == "auto_ai":
+        return "自动判定有 AI" if segment.get("human_types") else "自动有 AI·待选类型"
+    if segment.get("review_status") == "unrecognized":
+        return "无法识别"
     return "待人工审核"
 
 
@@ -528,7 +732,10 @@ def _aggregate_review_segments(segments):
         item.get("review_status") == "needs_review" and not item.get("human_decision")
         for item in segments
     )
-    confirmed_ai = sum(item.get("human_decision") == "confirmed_ai" for item in segments)
+    confirmed_ai = sum(
+        item.get("human_decision") == "confirmed_ai" or item.get("review_status") == "auto_ai"
+        for item in segments
+    )
     suspected_ai = sum(
         not item.get("human_decision") and item.get("ai_decision") == "suspected_ai"
         for item in segments
@@ -545,11 +752,8 @@ def _aggregate_review_segments(segments):
     return {
         "画面审核状态": status,
         "疑似/确认 AI 片段数": f"疑似 {suspected_ai}｜确认 {confirmed_ai}",
-        "AI 素材类型": "、".join(_unique_values(
+        "AI类型": "、".join(_unique_values(
             value for item in segments for value in _segment_final_types(item)
-        )),
-        "人工自定义标签": "、".join(_unique_values(
-            value for item in segments for value in item.get("human_custom_tags") or []
         )),
         "审核人": "、".join(_unique_values(item.get("reviewed_by") for item in segments)),
         "审核时间": max(
@@ -566,123 +770,218 @@ def _format_review_time(milliseconds):
     return f"{minutes:02d}:{seconds:02d}.{millis:03d}"
 
 
+def _segment_ai_result(segment):
+    decision = segment.get("human_decision")
+    if decision == "confirmed_ai":
+        return "确认有 AI"
+    if decision == "confirmed_no_ai":
+        return "确认无 AI"
+    if decision == "uncertain":
+        return "人工待定"
+    status = segment.get("review_status")
+    return {
+        "auto_ai": "自动判定有 AI",
+        "auto_passed": "自动判定无 AI",
+        "unrecognized": "无法识别",
+        "needs_review": "待人工确认",
+    }.get(status, "待处理")
+
+
+def _audio_review_state(review):
+    if not review:
+        return "无音频审核数据"
+    human = review.get("human_decision")
+    if human == "confirmed_ai":
+        return "确认 AI 音频"
+    if human == "confirmed_no_ai":
+        return "确认真人音频"
+    if human == "uncertain":
+        return "暂时待定"
+    return {
+        "auto_passed": "自动通过",
+        "suspected_ai": "疑似 AI 音频",
+        "uncertain": "无法确认",
+        "unrecognized": "无法识别",
+        "not_configured": "本地模型未配置",
+    }.get(review.get("status"), "待处理")
+
+
+def _material_final_types(segments, audio_review):
+    names = _unique_values(
+        name for segment in segments for name in _segment_final_types(segment)
+    )
+    audio_label = _audio_label()
+    if (
+        audio_review
+        and audio_review.get("human_decision") == "confirmed_ai"
+        and audio_label
+        and audio_label["enabled"]
+        and audio_label["name"] not in names
+    ):
+        names.append(audio_label["name"])
+    return names
+
+
 def export_review_workbook(structure_path, review_path, job_dir):
     document = load_json(review_path)
     segments = document.get("segments") or []
     if not segments:
         raise ValueError("没有可导出的画面审核结果")
     workbook = openpyxl.load_workbook(structure_path)
-    segments_by_media = {}
     segments_by_source_row = {}
     for segment in segments:
-        media_id = str(segment.get("media_id") or "").strip()
-        if media_id:
-            segments_by_media.setdefault(media_id, []).append(segment)
         segments_by_source_row.setdefault(int(segment.get("source_row") or 0), []).append(segment)
-
-    summary_columns = [
-        "画面审核状态", "疑似/确认 AI 片段数", "AI 素材类型",
-        "人工自定义标签", "审核人", "审核时间",
-    ]
-    source_row_index = 0
+    audio_by_media = {
+        str(item.get("media_id") or ""): item
+        for item in document.get("audio_reviews") or []
+    }
+    source_rows = list(_iter_structure_rows(structure_path))
+    old_structure_sheets = []
     for worksheet in workbook.worksheets:
         headers = [str(cell.value or "").strip() for cell in worksheet[1]]
-        if "文案" not in headers or "顺序拆解" not in headers:
-            continue
-        existing_columns = {header: index + 1 for index, header in enumerate(headers) if header}
-        column_indexes = {}
-        for header in summary_columns:
-            if header not in existing_columns:
-                existing_columns[header] = worksheet.max_column + 1
-                worksheet.cell(1, existing_columns[header], header)
-            column_indexes[header] = existing_columns[header]
-            worksheet.column_dimensions[openpyxl.utils.get_column_letter(existing_columns[header])].width = 20
-        media_column = existing_columns.get("素材ID")
-        for row_number in range(2, worksheet.max_row + 1):
-            media_id = str(worksheet.cell(row_number, media_column).value or "").strip() if media_column else ""
-            row_segments = segments_by_media.get(media_id) or segments_by_source_row.get(source_row_index) or []
-            summary = _aggregate_review_segments(row_segments) if row_segments else {
-                "画面审核状态": "无审核数据",
-                "疑似/确认 AI 片段数": "疑似 0｜确认 0",
-                "AI 素材类型": "",
-                "人工自定义标签": "",
-                "审核人": "",
-                "审核时间": "",
-            }
-            for header, column_index in column_indexes.items():
-                worksheet.cell(row_number, column_index, summary[header])
-            source_row_index += 1
-        beautify_worksheet(worksheet)
-        worksheet.auto_filter.ref = worksheet.dimensions
-        if media_column:
-            worksheet.column_dimensions[openpyxl.utils.get_column_letter(media_column)].hidden = True
+        if "文案" in headers and "顺序拆解" in headers:
+            old_structure_sheets.append(worksheet)
 
-    detail_title = "结构画面审核"
-    suffix = 2
-    while detail_title in workbook.sheetnames:
-        detail_title = f"结构画面审核_{suffix}"
-        suffix += 1
-    detail = workbook.create_sheet(detail_title)
-    detail_headers = [
-        "原工作表", "视频名称", "抖音链接", "素材ID", "结构类型", "对应文案",
-        "开始时间", "结束时间", "六帧画面", "Kimi 初筛结论", "无 AI 置信度",
-        "Kimi 疑似类型", "Kimi 判断依据", "人工审核结论", "人工固定标签",
-        "人工自定义标签", "补充说明", "审核人", "审核时间", "审核状态",
+    main = workbook.create_sheet("文案_合并", 0)
+    headers = [
+        "品牌", "产品", "视频标题", "抖音链接", "完整文案", "结构", "对应文案",
+        "语音时间段", "六帧画面", "片段是否 AI", "AI类型", "审核状态",
+        "AI音频判断", "AI类型（整条素材汇总）",
     ]
-    detail.append(detail_headers)
-    image_column = detail_headers.index("六帧画面") + 1
-    confidence_column = detail_headers.index("无 AI 置信度") + 1
-    image_row_heights = {}
-    sorted_segments = sorted(
-        segments,
-        key=lambda item: (int(item.get("source_row") or 0), int(item.get("segment_order") or 0)),
+    main.append(headers)
+    material_rows = []
+    for source_index, source in enumerate(source_rows):
+        row_segments = sorted(
+            segments_by_source_row.get(source_index) or [],
+            key=lambda item: int(item.get("segment_order") or 0),
+        )
+        media_id = str((row_segments[0].get("media_id") if row_segments else source.get("素材ID")) or "")
+        audio_review = audio_by_media.get(media_id)
+        final_types = _material_final_types(row_segments, audio_review)
+        start_row = main.max_row + 1
+        if not row_segments:
+            main.append([
+                source.get("品牌", ""), source.get("产品", ""),
+                source.get("视频标题") or source.get("标题", ""), source.get("抖音链接", ""),
+                source.get("完整文案") or source.get("文案", ""), "未生成结构画面", "", "", "",
+                "无法识别", "", "无审核数据", _audio_review_state(audio_review), "",
+            ])
+        else:
+            for segment in row_segments:
+                main.append([
+                    source.get("品牌", segment.get("brand", "")),
+                    source.get("产品", segment.get("product", "")),
+                    source.get("视频标题") or source.get("标题") or segment.get("title", ""),
+                    source.get("抖音链接") or segment.get("source_url", ""),
+                    source.get("完整文案") or source.get("文案") or segment.get("full_text", ""),
+                    segment.get("label", ""), segment.get("text", ""),
+                    f"{_format_review_time(segment.get('start_ms'))}–{_format_review_time(segment.get('end_ms'))}",
+                    "", _segment_ai_result(segment), "、".join(_segment_final_types(segment)),
+                    _segment_review_state(segment), _audio_review_state(audio_review), "、".join(final_types),
+                ])
+                row_number = main.max_row
+                relative_image = segment.get("contact_sheet_relpath")
+                if relative_image:
+                    try:
+                        image_path = resolve_job_file(job_dir, relative_image)
+                        if os.path.isfile(image_path):
+                            image = SpreadsheetImage(image_path)
+                            scale = min(300 / image.width, 150 / image.height, 1)
+                            image.width = int(image.width * scale)
+                            image.height = int(image.height * scale)
+                            image.anchor = main.cell(row_number, 9).coordinate
+                            main.add_image(image)
+                    except Exception:
+                        main.cell(row_number, 9, "拼图文件不可用")
+        end_row = main.max_row
+        material_rows.append((start_row, end_row, row_segments, audio_review, final_types))
+
+    beautify_worksheet(main, header_centered=True)
+    main.freeze_panes = "F2"
+    main.auto_filter.ref = main.dimensions
+    widths = {1: 14, 2: 16, 3: 28, 4: 34, 5: 48, 6: 12, 7: 42, 8: 20, 9: 46, 10: 18, 11: 22, 12: 20, 13: 20, 14: 34}
+    for column, width in widths.items():
+        main.column_dimensions[openpyxl.utils.get_column_letter(column)].width = width
+    for row_number in range(2, main.max_row + 1):
+        main.row_dimensions[row_number].height = 118
+        for column in (1, 2, 3, 4, 6, 8, 10, 11, 12, 13, 14):
+            main.cell(row_number, column).alignment = Alignment(wrap_text=True, vertical="center")
+    for start_row, end_row, _row_segments, _audio_review, _final_types in material_rows:
+        if end_row > start_row:
+            for column in (1, 2, 3, 4, 5, 13, 14):
+                main.merge_cells(start_row=start_row, start_column=column, end_row=end_row, end_column=column)
+                main.cell(start_row, column).alignment = Alignment(wrap_text=True, vertical="center")
+    main.conditional_formatting.add(
+        f"J2:J{main.max_row}",
+        FormulaRule(formula=["ISNUMBER(SEARCH(\"有 AI\",J2))"], fill=PatternFill("solid", fgColor="FCE7E3")),
     )
-    for segment in sorted_segments:
-        detail.append([
-            segment.get("sheet_name", ""),
-            segment.get("title", ""),
-            segment.get("source_url", ""),
-            segment.get("media_id", ""),
-            segment.get("label", ""),
-            segment.get("text", ""),
-            _format_review_time(segment.get("start_ms")),
-            _format_review_time(segment.get("end_ms")),
-            "",
-            AI_DECISION_LABELS.get(segment.get("ai_decision"), segment.get("ai_decision", "")),
-            float(segment.get("non_ai_confidence") or 0),
-            "、".join(AI_TYPE_LABELS.get(value, value) for value in segment.get("ai_types") or []),
-            "；".join(segment.get("evidence") or []) or segment.get("ai_reason", ""),
-            HUMAN_DECISION_LABELS.get(segment.get("human_decision"), "未人工审核"),
-            "、".join(AI_TYPE_LABELS.get(value, value) for value in segment.get("human_types") or []),
-            "、".join(segment.get("human_custom_tags") or []),
-            segment.get("human_note", ""),
-            segment.get("reviewed_by", ""),
-            segment.get("reviewed_at", ""),
-            _segment_review_state(segment),
+
+    dictionary = workbook.create_sheet("_AI类型字典")
+    selectable_labels = list_ai_type_labels(selectable_only=True)
+    for item in selectable_labels:
+        dictionary.append([item["name"]])
+    dictionary.sheet_state = "veryHidden"
+    if selectable_labels and main.max_row >= 2:
+        validation = DataValidation(
+            type="list",
+            formula1=f"'_AI类型字典'!$A$1:$A${len(selectable_labels)}",
+            allow_blank=True,
+        )
+        validation.promptTitle = "AI类型"
+        validation.prompt = "请选择管理员维护的 AI 类型"
+        main.add_data_validation(validation)
+        validation.add(f"K2:K{main.max_row}")
+
+    stats = workbook.create_sheet("AI类型统计", 1)
+    total_materials = len(material_rows)
+    confirmed_ai = 0
+    pending = 0
+    unrecognized = 0
+    type_counts = {item["name"]: 0 for item in list_ai_type_labels(include_disabled=True)}
+    confirmed_without_type = 0
+    for _start, _end, row_segments, audio_review, final_types in material_rows:
+        has_ai = any(
+            item.get("human_decision") == "confirmed_ai" or item.get("review_status") == "auto_ai"
+            for item in row_segments
+        ) or bool(audio_review and audio_review.get("human_decision") == "confirmed_ai")
+        has_pending = any(
+            item.get("review_status") == "needs_review" and not item.get("human_decision")
+            for item in row_segments
+        ) or bool(audio_review and audio_review.get("status") in {"suspected_ai", "uncertain"} and not audio_review.get("human_decision"))
+        has_unrecognized = bool(row_segments) and all(item.get("review_status") == "unrecognized" for item in row_segments)
+        confirmed_ai += int(has_ai)
+        pending += int(not has_ai and has_pending)
+        unrecognized += int(not has_ai and not has_pending and has_unrecognized)
+        if has_ai and not final_types:
+            confirmed_without_type += 1
+        for type_name in final_types:
+            type_counts[type_name] = type_counts.get(type_name, 0) + 1
+    stats.append(["指标", "数量", "占全部素材"])
+    stats.append(["素材总数", total_materials, 1 if total_materials else 0])
+    stats.append(["确认有 AI", confirmed_ai, confirmed_ai / total_materials if total_materials else 0])
+    stats.append(["待人工/待确认", pending, pending / total_materials if total_materials else 0])
+    stats.append(["无法识别", unrecognized, unrecognized / total_materials if total_materials else 0])
+    stats.append(["确认有 AI 但未标类型", confirmed_without_type, confirmed_without_type / total_materials if total_materials else 0])
+    stats.append([])
+    stats.append(["AI类型", "素材数", "占全部素材", "占确认有 AI"])
+    for type_name, count in sorted(type_counts.items(), key=lambda item: (-item[1], item[0])):
+        stats.append([
+            type_name, count, count / total_materials if total_materials else 0,
+            count / confirmed_ai if confirmed_ai else 0,
         ])
-        row_number = detail.max_row
-        detail.cell(row_number, confidence_column).number_format = "0%"
-        relative_image = segment.get("contact_sheet_relpath")
-        if relative_image:
-            try:
-                image_path = resolve_job_file(job_dir, relative_image)
-                if os.path.isfile(image_path):
-                    image = SpreadsheetImage(image_path)
-                    scale = min(320 / image.width, 180 / image.height, 1)
-                    image.width = int(image.width * scale)
-                    image.height = int(image.height * scale)
-                    image.anchor = detail.cell(row_number, image_column).coordinate
-                    detail.add_image(image)
-                    image_row_heights[row_number] = max(90, image.height * 0.75 + 6)
-            except Exception:
-                detail.cell(row_number, image_column, "拼图文件不可用")
-    beautify_worksheet(detail, header_centered=True)
-    detail.freeze_panes = "D2"
-    detail.auto_filter.ref = detail.dimensions
-    detail.column_dimensions[openpyxl.utils.get_column_letter(image_column)].width = 46
-    detail.column_dimensions[openpyxl.utils.get_column_letter(detail_headers.index("素材ID") + 1)].hidden = True
-    for row_number, row_height in image_row_heights.items():
-        detail.row_dimensions[row_number].height = row_height
+    beautify_worksheet(stats, header_centered=True)
+    stats.freeze_panes = "A2"
+    for row in stats.iter_rows(min_row=2):
+        for cell in row[2:]:
+            cell.number_format = "0.0%"
+    stats.column_dimensions["A"].width = 28
+    stats.column_dimensions["B"].width = 12
+    stats.column_dimensions["C"].width = 16
+    stats.column_dimensions["D"].width = 18
+
+    for worksheet in old_structure_sheets:
+        workbook.remove(worksheet)
+    main.title = "文案"
 
     base_name = os.path.splitext(os.path.basename(structure_path))[0]
     suffix = "-画面审核.xlsx" if base_name.endswith("-结构化") else "-结构化-画面审核.xlsx"
@@ -707,16 +1006,18 @@ def run_visual_review(job_id, config):
     job_dir = config["job_dir"]
     review_path = config["review_path"]
     document = {
-        "version": 1,
+        "version": 2,
         "job_id": job_id,
         "structure_job_id": config["structure_job_id"],
         "owner": job["user"],
         "model": KIMI_VISION_MODEL,
         "non_ai_threshold": NON_AI_THRESHOLD,
+        "auto_ai_threshold": AUTO_AI_THRESHOLD,
         "status": "running",
         "created_at": _now(),
         "updated_at": _now(),
         "segments": [],
+        "audio_reviews": [],
     }
     _write_json_atomic(review_path, document)
     update_task(job_id, status="running", total=len(segments), done=0, out_path=review_path)
@@ -748,13 +1049,14 @@ def run_visual_review(job_id, config):
                 except Exception as error:
                     result = dict(source)
                     result.update({
-                        "ai_decision": "uncertain", "non_ai_confidence": 0, "ai_types": [],
+                        "ai_decision": "uncertain", "non_ai_confidence": 0,
                         "frame_quality": "insufficient", "evidence": [],
-                        "ai_reason": "AI 审核或取帧失败，已转人工审核",
-                        "review_status": "needs_review", "review_error": str(error),
+                        "ai_reason": "AI 审核或取帧失败，未计入 AI 或无 AI",
+                        "review_status": "unrecognized", "review_error": str(error),
                         "contact_sheet_relpath": "", "human_decision": "", "human_types": [],
-                        "human_custom_tags": [],
                         "human_note": "", "reviewed_by": "", "reviewed_at": "",
+                        "suggested_type_id": "", "alternate_type_id": "", "type_confidence": 0,
+                        "type_reason": "",
                     })
                 document["segments"].append(result)
                 job["results"].append(result)
@@ -771,6 +1073,8 @@ def run_visual_review(job_id, config):
         if not stopped:
             executor.shutdown(wait=True)
     document["segments"].sort(key=lambda item: (item.get("source_row", 0), item.get("segment_order", 0)))
+    queue.put({"type": "log", "level": "info", "msg": "开始按整条素材进行本地 AI 音频初筛"})
+    document["audio_reviews"] = build_audio_reviews(job_dir, segments)
     document["status"] = "partial" if stopped else "done"
     document["updated_at"] = _now()
     document["summary"] = summarize_review_document(document)
@@ -784,32 +1088,50 @@ def update_human_review(review_path, segment_id, payload, reviewer):
     decision = str(payload.get("human_decision") or "").strip()
     if decision not in {"confirmed_ai", "confirmed_no_ai", "uncertain"}:
         raise ValueError("人工结论无效")
-    raw_types = payload.get("human_types") or []
-    if isinstance(raw_types, str):
-        raw_types = re.split(r"[,，、｜|]", raw_types)
-    human_types = []
-    for item in raw_types:
-        normalized = _normalize_ai_type(item)
-        if normalized and normalized not in human_types:
-            human_types.append(normalized)
-    human_custom_tags = _normalize_human_custom_tags(payload.get("human_custom_tags"))
-    if decision == "confirmed_ai" and not human_types and not human_custom_tags:
-        raise ValueError("确认有 AI 时请至少选择一种 AI 素材类型或填写自定义标签")
+    human_types = _normalize_label_ids(payload.get("human_types"), selectable_only=True)
+    if decision == "confirmed_ai" and not human_types:
+        raise ValueError("确认有 AI 时请至少选择一种管理员维护的 AI 类型")
     if decision != "confirmed_ai":
         human_types = []
-        human_custom_tags = []
     lock = _document_lock(review_path)
     with lock:
         document = load_json(review_path)
         if document.get("status") == "running":
             raise ValueError("请等待 AI 初筛完成后再进行人工复核")
         target = next((item for item in document.get("segments", []) if item.get("id") == segment_id), None)
-        if not target or target.get("review_status") != "needs_review":
+        if not target or target.get("review_status") not in {"needs_review", "auto_ai"}:
             raise KeyError("待审核片段不存在")
         target.update({
             "human_decision": decision,
             "human_types": human_types,
-            "human_custom_tags": human_custom_tags,
+            "human_note": str(payload.get("human_note") or "").strip()[:1000],
+            "type_action": str(payload.get("type_action") or "manual").strip()[:30],
+            "reviewed_by": reviewer,
+            "reviewed_at": _now(),
+        })
+        document["summary"] = summarize_review_document(document)
+        document["updated_at"] = _now()
+        _write_json_atomic(review_path, document)
+    return target, document["summary"]
+
+
+def update_audio_review(review_path, media_id, payload, reviewer):
+    decision = str(payload.get("human_decision") or "").strip()
+    if decision not in {"confirmed_ai", "confirmed_no_ai", "uncertain"}:
+        raise ValueError("音频人工结论无效")
+    lock = _document_lock(review_path)
+    with lock:
+        document = load_json(review_path)
+        if document.get("status") == "running":
+            raise ValueError("请等待 AI 初筛完成后再进行人工复核")
+        target = next(
+            (item for item in document.get("audio_reviews") or [] if str(item.get("media_id")) == str(media_id)),
+            None,
+        )
+        if not target:
+            raise KeyError("音频审核记录不存在")
+        target.update({
+            "human_decision": decision,
             "human_note": str(payload.get("human_note") or "").strip()[:1000],
             "reviewed_by": reviewer,
             "reviewed_at": _now(),
