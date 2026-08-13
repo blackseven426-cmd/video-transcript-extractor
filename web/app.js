@@ -838,6 +838,13 @@ function isFinalVisualReviewDecision(decision) {
   return ['confirmed_ai','confirmed_no_ai'].includes(decision);
 }
 
+function needsVisualHumanReview(item) {
+  if (item.review_status === 'needs_review') return !isFinalVisualReviewDecision(item.human_decision);
+  if (item.review_status !== 'auto_ai') return false;
+  if (item.human_decision === 'confirmed_no_ai') return false;
+  return item.human_decision !== 'confirmed_ai' || !(item.human_types || []).length;
+}
+
 function openVisualReviewWorkspace() {
   switchView('visual-review');
   const model = document.getElementById('visual-review-model-name');
@@ -992,7 +999,7 @@ async function loadVisualReview(reconnectStream = true) {
   renderStructureVisualWorkbench();
   renderVisualReviewQueue();
   const selected = visualReviewItems.find(item => item.id === visualReviewSelectedId)
-    || visualReviewItems.find(item => ['needs_review','auto_ai'].includes(item.review_status) && !isFinalVisualReviewDecision(item.human_decision))
+    || visualReviewItems.find(needsVisualHumanReview)
     || visualReviewItems[0];
   if (selected) selectVisualReview(selected.id);
   return data;
@@ -1042,16 +1049,12 @@ function renderVisualReviewQueue() {
   const visible = visualReviewItems.filter(item => {
     if (visualReviewFilter === 'all') return true;
     if (visualReviewFilter === 'pending') {
-      return (item.review_status === 'needs_review' && !isFinalVisualReviewDecision(item.human_decision))
-        || (item.review_status === 'auto_ai' && !(item.human_types || []).length);
+      return needsVisualHumanReview(item);
     }
     return item.review_status === visualReviewFilter;
   });
   const sorted = [...visible].sort((a, b) => Number(isFinalVisualReviewDecision(a.human_decision)) - Number(isFinalVisualReviewDecision(b.human_decision)));
-  const pending = visualReviewItems.filter(item =>
-    (item.review_status === 'needs_review' && !isFinalVisualReviewDecision(item.human_decision))
-    || (item.review_status === 'auto_ai' && !(item.human_types || []).length)
-  ).length;
+  const pending = visualReviewItems.filter(needsVisualHumanReview).length;
   document.getElementById('vr-queue-caption').textContent = `${sorted.length} 条画面 · ${pending} 条待审核`;
   if (!sorted.length) {
     queue.innerHTML = '<div class="visual-review-empty">当前筛选下没有画面片段。</div>';
@@ -1198,10 +1201,7 @@ async function saveVisualReview(decision, typeAction = 'manual') {
   renderVisualReviewQueue();
   renderStructureVisualWorkbench();
   const next = visualReviewItems.find(segment =>
-    segment.id !== item.id && (
-      (segment.review_status === 'needs_review' && !isFinalVisualReviewDecision(segment.human_decision))
-      || (segment.review_status === 'auto_ai' && !(segment.human_types || []).length)
-    )
+    segment.id !== item.id && needsVisualHumanReview(segment)
   );
   if (next) selectVisualReview(next.id);
   else document.getElementById('visual-review-status').textContent = decision === 'uncertain'

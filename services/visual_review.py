@@ -686,7 +686,14 @@ def summarize_review_document(document):
         for item in segments
     )
     pending_type = sum(
-        item.get("review_status") == "auto_ai" and not item.get("human_types")
+        item.get("review_status") == "auto_ai"
+        and not (
+            item.get("human_decision") == "confirmed_no_ai"
+            or (
+                item.get("human_decision") == "confirmed_ai"
+                and bool(item.get("human_types"))
+            )
+        )
         for item in segments
     )
     return {

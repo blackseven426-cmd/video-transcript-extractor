@@ -211,6 +211,26 @@ class HumanReviewPersistenceTests(unittest.TestCase):
         self.assertEqual(saved["human_types"], ["product_display"])
         self.assertEqual(saved["type_action"], "adopted_suggestion")
 
+    def test_auto_ai_confirmed_no_ai_is_complete_without_type(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "review.json")
+            visual_review._write_json_atomic(path, {
+                "segments": [{
+                    "id": "seg-1", "review_status": "auto_ai",
+                    "human_decision": "", "human_types": [],
+                }],
+            })
+
+            segment, summary = visual_review.update_human_review(path, "seg-1", {
+                "human_decision": "confirmed_no_ai",
+                "human_types": [],
+            }, "reviewer")
+
+        self.assertEqual(segment["human_decision"], "confirmed_no_ai")
+        self.assertEqual(segment["human_types"], [])
+        self.assertEqual(summary["pending_type"], 0)
+        self.assertEqual(summary["pending"], 0)
+
     def test_audio_human_review_is_persisted(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "review.json")
