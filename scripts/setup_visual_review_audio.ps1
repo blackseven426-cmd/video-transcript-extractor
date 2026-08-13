@@ -34,18 +34,39 @@ if ($LASTEXITCODE -ne 0) {
     if ($LASTEXITCODE -ne 0) { throw "Failed to install the CPU build of torch." }
 }
 
+function Get-ModelFileSha256 {
+    param(
+        [string]$Path,
+        [bool]$NormalizeNewlines
+    )
+    if (-not $NormalizeNewlines) {
+        return (Get-FileHash $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    $Bytes = [System.IO.File]::ReadAllBytes($Path)
+    $Text = [System.Text.Encoding]::UTF8.GetString($Bytes)
+    $Text = $Text.Replace("`r`n", "`n").Replace("`r", "`n")
+    $NormalizedBytes = [System.Text.Encoding]::UTF8.GetBytes($Text)
+    $Hasher = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $HashBytes = $Hasher.ComputeHash($NormalizedBytes)
+    } finally {
+        $Hasher.Dispose()
+    }
+    return ([System.BitConverter]::ToString($HashBytes)).Replace("-", "").ToLowerInvariant()
+}
+
 $Files = @(
-    @{ Name = "AASIST.py"; Sha256 = "9e0d3e80937dd0577beea7883098465a479da23a198ebc0d712abcc59b0bec50" },
-    @{ Name = "AASIST-L.pth"; Sha256 = "814331d088032bb4c3fa61cc014789eadeed464209dd094ab3a2dd6ffbdce27a" },
-    @{ Name = "AASIST-L.conf"; Sha256 = "f1ebeda0eb7e8acd51578b16837f0ccb26c3f4a443ff1765634f6f8904343d3c" },
-    @{ Name = "LICENSE"; Sha256 = "da2e79b8592d166ef505224300968b80ebe1e4c217c43b94a5ec627d81cd4142" }
+    @{ Name = "AASIST.py"; Sha256 = "9e0d3e80937dd0577beea7883098465a479da23a198ebc0d712abcc59b0bec50"; NormalizeNewlines = $true },
+    @{ Name = "AASIST-L.pth"; Sha256 = "814331d088032bb4c3fa61cc014789eadeed464209dd094ab3a2dd6ffbdce27a"; NormalizeNewlines = $false },
+    @{ Name = "AASIST-L.conf"; Sha256 = "f1ebeda0eb7e8acd51578b16837f0ccb26c3f4a443ff1765634f6f8904343d3c"; NormalizeNewlines = $true },
+    @{ Name = "LICENSE"; Sha256 = "da2e79b8592d166ef505224300968b80ebe1e4c217c43b94a5ec627d81cd4142"; NormalizeNewlines = $true }
 )
 
 Write-Host "[2/4] Verifying the bundled AASIST-L model..." -ForegroundColor Cyan
 foreach ($File in $Files) {
     $ModelFile = Join-Path $ModelDir $File.Name
     if (-not (Test-Path $ModelFile)) { throw "Missing model file: $ModelFile" }
-    $ActualHash = (Get-FileHash $ModelFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    $ActualHash = Get-ModelFileSha256 -Path $ModelFile -NormalizeNewlines $File.NormalizeNewlines
     if ($ActualHash -ne $File.Sha256) {
         throw "$($File.Name) failed verification. Copy the complete update again."
     }

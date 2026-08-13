@@ -19,7 +19,10 @@ EXPECTED_SHA256 = {
 }
 
 
-def _sha256(path):
+def _sha256(path, normalize_newlines=False):
+    if normalize_newlines:
+        content = Path(path).read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        return hashlib.sha256(content).hexdigest()
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
@@ -41,7 +44,7 @@ def _verified_model_files(model_dir):
             raise RuntimeError(
                 f"缺少 {path}；请重新同步完整更新"
             )
-        if _sha256(path) != EXPECTED_SHA256[name]:
+        if _sha256(path, normalize_newlines=name != "AASIST-L.pth") != EXPECTED_SHA256[name]:
             raise RuntimeError(f"{path} 校验失败，请重新运行音频初筛安装脚本")
     return files
 
