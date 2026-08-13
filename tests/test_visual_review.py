@@ -338,7 +338,7 @@ class AudioScreeningTests(unittest.TestCase):
         self.assertEqual(reviews[0]["status"], "suspected_ai")
         self.assertEqual(reviews[0]["ai_probability"], 0.82)
 
-    def test_uncertain_human_decisions_remain_pending(self):
+    def test_audio_decisions_are_optional_but_uncertain_visual_remains_pending(self):
         document = {
             "segments": [{
                 "review_status": "needs_review",
@@ -351,7 +351,9 @@ class AudioScreeningTests(unittest.TestCase):
             }],
         }
 
-        self.assertEqual(visual_review.pending_human_review_count(document), 2)
+        summary = visual_review.summarize_review_document(document)
+        self.assertEqual(visual_review.pending_human_review_count(document), 1)
+        self.assertEqual(summary["audio"]["needs_review"], 1)
 
 
 class VisualReviewRouteTests(unittest.TestCase):
@@ -528,14 +530,14 @@ class VisualReviewRouteTests(unittest.TestCase):
         self.assertNotIn("contact_sheet_relpath", data["segments"][0])
         self.assertTrue(data["segments"][0]["contact_sheet_url"].endswith("/contact/auto"))
 
-    def test_task_list_marks_review_pending_until_visual_and_audio_are_checked(self):
+    def test_task_list_only_counts_required_visual_review(self):
         self._login()
 
         response = self.client.get("/tasks")
 
         self.assertEqual(response.status_code, 200)
         task = next(item for item in response.get_json()["tasks"] if item["id"] == "review-job")
-        self.assertEqual(task["review_pending"], 2)
+        self.assertEqual(task["review_pending"], 1)
         self.assertFalse(task["review_ready"])
 
     def test_document_workbench_contains_visual_review_panel(self):
@@ -658,13 +660,36 @@ class VisualReviewRouteTests(unittest.TestCase):
         workbook.close()
         response.close()
 
+    def test_audio_review_does_not_block_export_or_add_type_without_human_confirmation(self):
+        self._login()
+        saved = self.client.post(
+            "/api/visual-review/review-job/segments/suspect",
+            json={
+                "human_decision": "confirmed_ai",
+                "human_types": ["creative_opening"],
+            },
+        )
+        self.assertEqual(saved.status_code, 200)
+
+        tasks_response = self.client.get("/tasks")
+        task = next(item for item in tasks_response.get_json()["tasks"] if item["id"] == "review-job")
+        self.assertEqual(task["review_pending"], 0)
+        self.assertTrue(task["review_ready"])
+
+        response = self.client.get("/api/visual-review/review-job/export")
+        self.assertEqual(response.status_code, 200)
+        workbook = openpyxl.load_workbook(BytesIO(response.data))
+        self.assertNotIn("AI音频", workbook["文案"]["N2"].value or "")
+        workbook.close()
+        response.close()
+
     def test_export_is_blocked_while_human_review_is_pending(self):
         self._login()
 
         response = self.client.get("/api/visual-review/review-job/export")
 
         self.assertEqual(response.status_code, 409)
-        self.assertIn("还有 2 项待人工校对", response.get_json()["error"])
+        self.assertIn("还有 1 项待人工校对", response.get_json()["error"])
 
     def test_owner_video_preview_supports_range_requests(self):
         self._login()

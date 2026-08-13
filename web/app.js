@@ -949,7 +949,8 @@ function stopVisualReview() {
 
 function updateVisualReviewSummary(summary) {
   summary = summary || {};
-  const pending = Number(summary.pending || 0) + Number(summary.audio?.needs_review || 0);
+  const pending = Number(summary.pending || 0);
+  const optionalAudio = Number(summary.audio?.needs_review || 0);
   document.getElementById('visual-review-summary').style.display = 'grid';
   document.getElementById('vr-total').textContent = summary.total || 0;
   document.getElementById('vr-auto').textContent = summary.auto_passed || 0;
@@ -962,7 +963,7 @@ function updateVisualReviewSummary(summary) {
   const entryStatus = document.getElementById('visual-review-entry-status');
   const exportButton = document.getElementById('btn-visual-review-export');
   if (entryCount) entryCount.textContent = `${pending} 待审核`;
-  if (entryStatus) entryStatus.textContent = `自动无 AI ${summary.auto_passed || 0} 段，自动有 AI ${summary.auto_ai || 0} 段。`;
+  if (entryStatus) entryStatus.textContent = `自动无 AI ${summary.auto_passed || 0} 段，自动有 AI ${summary.auto_ai || 0} 段${optionalAudio ? `，另有 ${optionalAudio} 条音频提示可选核对` : ''}。`;
   if (exportButton && pending === 0 && visualReviewItems.length) exportButton.style.display = 'inline-block';
 }
 
@@ -984,12 +985,12 @@ async function loadVisualReview(reconnectStream = true) {
         ? `上次初筛已中断${data.error ? `：${data.error}` : ''}，可点击开始继续`
         : 'AI 初筛完成';
   document.getElementById('visual-review-status').textContent =
-    `${status}：自动无 AI ${data.summary?.auto_passed || 0} 段，自动有 AI ${data.summary?.auto_ai || 0} 段，${Number(data.summary?.pending || 0) + Number(data.summary?.audio?.needs_review || 0)} 项待人工校对。`;
+    `${status}：自动无 AI ${data.summary?.auto_passed || 0} 段，自动有 AI ${data.summary?.auto_ai || 0} 段，${Number(data.summary?.pending || 0)} 项画面待人工校对${Number(data.summary?.audio?.needs_review || 0) ? `；另有 ${Number(data.summary?.audio?.needs_review || 0)} 条音频提示可选核对` : ''}。`;
   document.getElementById('visual-review-workspace').style.display =
     data.status !== 'running' && visualReviewItems.length ? 'grid' : 'none';
   document.getElementById('btn-visual-review-export').style.display =
     data.status === 'done' && visualReviewItems.length
-      && Number(data.summary?.pending || 0) + Number(data.summary?.audio?.needs_review || 0) === 0
+      && Number(data.summary?.pending || 0) === 0
       ? 'inline-block' : 'none';
   document.getElementById('btn-visual-review').disabled = data.status === 'running' || !hasKimiVisual;
   document.getElementById('btn-visual-review-stop').style.display = data.status === 'running' ? 'inline-block' : 'none';

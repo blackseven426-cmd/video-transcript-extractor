@@ -712,7 +712,7 @@ def summarize_review_document(document):
 
 def pending_human_review_count(document):
     summary = summarize_review_document(document)
-    return int(summary.get("pending") or 0) + int((summary.get("audio") or {}).get("needs_review") or 0)
+    return int(summary.get("pending") or 0)
 
 
 def _unique_values(values):
