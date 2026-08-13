@@ -26,7 +26,7 @@ if ($LASTEXITCODE -ne 0 -or "$PythonBits".Trim() -ne "64") {
 }
 
 Write-Host "[1/4] Installing CPU audio-model dependencies..." -ForegroundColor Cyan
-& $PythonExe -c "import numpy, torch; v=tuple(int(x) for x in torch.__version__.split('+')[0].split('.')[:2]); print('numpy', numpy.__version__, 'torch', torch.__version__); raise SystemExit(0 if v >= (2, 2) else 1)" 2>$null
+& $PythonExe -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('numpy') and importlib.util.find_spec('torch') else 1)"
 if ($LASTEXITCODE -ne 0) {
     & $PythonExe -m pip install "numpy>=1.26"
     if ($LASTEXITCODE -ne 0) { throw "Failed to install numpy." }
