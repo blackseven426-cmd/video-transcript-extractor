@@ -1005,7 +1005,16 @@ def run_visual_review(job_id, config):
     segments = config["segments"]
     job_dir = config["job_dir"]
     review_path = config["review_path"]
-    document = {
+    document = load_json(review_path) if config.get("resume") and os.path.isfile(review_path) else {}
+    current_ids = {str(segment.get("id") or "") for segment in segments}
+    saved_by_id = {}
+    for item in document.get("segments") or []:
+        item_id = str(item.get("id") or "")
+        if item_id and item_id in current_ids:
+            saved_by_id[item_id] = item
+    saved_results = list(saved_by_id.values())
+    pending_segments = [segment for segment in segments if str(segment.get("id") or "") not in saved_by_id]
+    document.update({
         "version": 2,
         "job_id": job_id,
         "structure_job_id": config["structure_job_id"],
@@ -1014,23 +1023,33 @@ def run_visual_review(job_id, config):
         "non_ai_threshold": NON_AI_THRESHOLD,
         "auto_ai_threshold": AUTO_AI_THRESHOLD,
         "status": "running",
-        "created_at": _now(),
         "updated_at": _now(),
-        "segments": [],
-        "audio_reviews": [],
-    }
+        "segments": saved_results,
+        "audio_reviews": document.get("audio_reviews") or [],
+    })
+    document.setdefault("created_at", _now())
+    document.pop("summary", None)
+    job["results"] = list(saved_results)
     _write_json_atomic(review_path, document)
-    update_task(job_id, status="running", total=len(segments), done=0, out_path=review_path)
-    queue.put({"type": "total", "total": len(segments), "estimated_cost_min": round(len(segments) * 0.016, 2), "estimated_cost_max": round(len(segments) * 0.029, 2)})
-    queue.put({"type": "log", "level": "info", "msg": f"共 {len(segments)} 个语义段，开始 Kimi 画面初筛"})
+    completed = len(saved_results)
+    remaining = len(pending_segments)
+    update_task(job_id, status="running", total=len(segments), done=completed, out_path=review_path, error=None)
+    queue.put({
+        "type": "total", "total": len(segments), "done": completed,
+        "estimated_cost_min": round(remaining * 0.016, 2),
+        "estimated_cost_max": round(remaining * 0.029, 2),
+    })
+    queue.put({
+        "type": "log", "level": "info",
+        "msg": f"共 {len(segments)} 个语义段，已保留 {completed} 段，继续审核剩余 {remaining} 段",
+    })
     workers = max(1, min(int(VISUAL_REVIEW_WORKERS), 8))
     executor = ThreadPoolExecutor(max_workers=workers)
     future_segments = {
         executor.submit(_classify_segment, job_dir, segment): segment
-        for segment in segments
+        for segment in pending_segments
     }
     pending = set(future_segments)
-    completed = 0
     stopped = False
     try:
         while pending:
@@ -1073,8 +1092,11 @@ def run_visual_review(job_id, config):
         if not stopped:
             executor.shutdown(wait=True)
     document["segments"].sort(key=lambda item: (item.get("source_row", 0), item.get("segment_order", 0)))
-    queue.put({"type": "log", "level": "info", "msg": "开始按整条素材进行本地 AI 音频初筛"})
-    document["audio_reviews"] = build_audio_reviews(job_dir, segments)
+    if document.get("audio_reviews"):
+        queue.put({"type": "log", "level": "info", "msg": "已保留原有音频审核结果"})
+    else:
+        queue.put({"type": "log", "level": "info", "msg": "开始按整条素材进行本地 AI 音频初筛"})
+        document["audio_reviews"] = build_audio_reviews(job_dir, segments)
     document["status"] = "partial" if stopped else "done"
     document["updated_at"] = _now()
     document["summary"] = summarize_review_document(document)

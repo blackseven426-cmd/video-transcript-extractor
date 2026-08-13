@@ -859,8 +859,9 @@ async function startVisualReview() {
       return;
     }
     document.getElementById('btn-visual-review-stop').style.display = 'inline-block';
-    document.getElementById('visual-review-status').textContent =
-      `正在使用 ${data.model || kimiVisualModel} 初筛 ${data.total || 0} 段，预计 ¥${data.estimated_cost_min || 0}～¥${data.estimated_cost_max || 0}`;
+    document.getElementById('visual-review-status').textContent = data.resumed
+      ? `正在使用 ${data.model || kimiVisualModel} 从 ${data.done || 0}/${data.total || 0} 继续，剩余 ${data.remaining || 0} 段，预计 ¥${data.estimated_cost_min || 0}～¥${data.estimated_cost_max || 0}`
+      : `正在使用 ${data.model || kimiVisualModel} 初筛 ${data.total || 0} 段，预计 ¥${data.estimated_cost_min || 0}～¥${data.estimated_cost_max || 0}`;
     connectVisualReviewStream();
   } catch (error) {
     button.disabled = false;
@@ -883,9 +884,10 @@ function connectVisualReviewStream() {
     const message = JSON.parse(event.data);
     if (message.type === 'total') {
       totalCount = message.total || 0;
+      done = message.done || 0;
       document.getElementById('visual-review-count').textContent = `${totalCount} 段`;
       document.getElementById('visual-review-status').textContent =
-        `Kimi 初筛中 0/${totalCount}，预计 ¥${message.estimated_cost_min || 0}～¥${message.estimated_cost_max || 0}`;
+        `Kimi 初筛中 ${done}/${totalCount}，预计剩余 ¥${message.estimated_cost_min || 0}～¥${message.estimated_cost_max || 0}`;
     } else if (message.type === 'result') {
       done = message.current || done + 1;
       document.getElementById('visual-review-status').textContent = `Kimi 初筛中 ${done}/${totalCount}`;
@@ -947,7 +949,13 @@ async function loadVisualReview(reconnectStream = true) {
   visualReviewTypeLabels = data.ai_type_labels || [];
   visualReviewAudioTypeLabel = data.audio_type_label || 'AI音频';
   updateVisualReviewSummary(data.summary);
-  const status = data.status === 'running' ? 'AI 初筛仍在运行' : data.status === 'partial' ? '初筛已停止，以下为已保存结果' : 'AI 初筛完成';
+  const status = data.status === 'running'
+    ? `AI 初筛仍在运行${data.total ? ` ${data.done || 0}/${data.total}` : ''}`
+    : data.status === 'partial'
+      ? `初筛已停止，已保存 ${data.done || visualReviewItems.length}/${data.total || visualReviewItems.length} 段，可点击开始继续`
+      : data.status === 'error'
+        ? `上次初筛已中断${data.error ? `：${data.error}` : ''}，可点击开始继续`
+        : 'AI 初筛完成';
   document.getElementById('visual-review-status').textContent =
     `${status}：自动无 AI ${data.summary?.auto_passed || 0} 段，自动有 AI ${data.summary?.auto_ai || 0} 段，${data.summary?.pending || 0} 段待处理。`;
   document.getElementById('visual-review-workspace').style.display =

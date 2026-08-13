@@ -228,6 +228,63 @@ class HumanReviewPersistenceTests(unittest.TestCase):
         self.assertEqual(summary["audio"]["confirmed_ai"], 1)
 
 
+class VisualReviewResumeTests(unittest.TestCase):
+    def test_partial_review_only_runs_missing_segments_and_preserves_reviews(self):
+        with tempfile.TemporaryDirectory() as folder:
+            review_path = os.path.join(folder, "review.json")
+            existing = {
+                "id": "segment-1", "source_row": 0, "segment_order": 0,
+                "media_id": "media-1", "review_status": "needs_review",
+                "human_decision": "confirmed_ai", "human_types": ["creative_opening"],
+                "reviewed_by": "owner", "reviewed_at": "2026-08-13 16:00:00",
+            }
+            audio_review = {
+                "media_id": "media-1", "status": "suspected_ai",
+                "human_decision": "confirmed_ai", "reviewed_by": "owner",
+            }
+            visual_review._write_json_atomic(review_path, {
+                "version": 2, "job_id": "resume-job", "structure_job_id": "structure-job",
+                "owner": "owner", "status": "partial", "created_at": "2026-08-13 15:00:00",
+                "segments": [existing], "audio_reviews": [audio_review],
+            })
+            segments = [
+                {"id": "segment-1", "source_row": 0, "segment_order": 0, "media_id": "media-1"},
+                {"id": "segment-2", "source_row": 0, "segment_order": 1, "media_id": "media-1"},
+            ]
+            _jobs["resume-job"] = {
+                "queue": queue.Queue(), "results": [], "status": "running", "stop": False,
+                "user": "owner",
+            }
+
+            def classify(_job_dir, segment):
+                return {
+                    **segment, "review_status": "auto_passed", "human_decision": "",
+                    "human_types": [],
+                }
+
+            try:
+                with patch.object(visual_review, "_classify_segment", side_effect=classify) as classify_mock, patch.object(
+                    visual_review, "build_audio_reviews"
+                ) as audio_mock, patch.object(visual_review, "update_task"):
+                    visual_review.run_visual_review("resume-job", {
+                        "segments": segments, "job_dir": folder, "review_path": review_path,
+                        "structure_job_id": "structure-job", "resume": True,
+                    })
+            finally:
+                _jobs.pop("resume-job", None)
+
+            saved = visual_review.load_json(review_path)
+
+        self.assertEqual(classify_mock.call_count, 1)
+        self.assertEqual(classify_mock.call_args.args[1]["id"], "segment-2")
+        self.assertEqual(saved["status"], "done")
+        self.assertEqual([item["id"] for item in saved["segments"]], ["segment-1", "segment-2"])
+        self.assertEqual(saved["segments"][0]["human_decision"], "confirmed_ai")
+        self.assertEqual(saved["segments"][0]["human_types"], ["creative_opening"])
+        self.assertEqual(saved["audio_reviews"][0]["human_decision"], "confirmed_ai")
+        audio_mock.assert_not_called()
+
+
 class AudioScreeningTests(unittest.TestCase):
     SEGMENTS = [{
         "media_id": "media-1", "title": "测试视频", "media_relpath": "review_media/media-1.mp4",
@@ -347,6 +404,81 @@ class VisualReviewRouteTests(unittest.TestCase):
             response.close()
         finally:
             _jobs.pop("review-job", None)
+
+    def test_partial_review_is_resumed_with_same_job_and_saved_progress(self):
+        self._login()
+        manifest_path = os.path.join(self.temp_dir.name, "visual_review_sources.json")
+        with open(manifest_path, "w", encoding="utf-8") as handle:
+            json.dump({"records": []}, handle)
+        partial_segment = {
+            "id": "segment-1", "source_row": 0, "segment_order": 0,
+            "media_id": "media-1", "review_status": "auto_passed",
+            "human_decision": "", "human_types": [],
+        }
+        visual_review._write_json_atomic(self.review_path, {
+            "version": 2, "job_id": "review-job", "structure_job_id": "structure-job",
+            "owner": "owner", "status": "partial", "segments": [partial_segment],
+            "audio_reviews": [],
+        })
+        with db.db_conn() as connection:
+            connection.execute(
+                "INSERT INTO tasks(id,user,type,title,status,created_at,updated_at,input_path,out_path,job_dir) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (
+                    "structure-job", "owner", "structure", "文案结构化", "done",
+                    "2026-08-13 15:00:00", "2026-08-13 15:10:00",
+                    self.structure_path, self.structure_path, self.temp_dir.name,
+                ),
+            )
+            connection.execute(
+                "UPDATE tasks SET status='partial',done=1,total=2,error=NULL WHERE id='review-job'"
+            )
+        segments = [
+            {"id": "segment-1", "source_row": 0, "segment_order": 0, "media_id": "media-1"},
+            {"id": "segment-2", "source_row": 0, "segment_order": 1, "media_id": "media-1"},
+        ]
+        try:
+            with patch("routes.visual_review_routes.KIMI_API_KEY", "test-key"), patch(
+                "routes.visual_review_routes.source_manifest_path", return_value=manifest_path
+            ), patch(
+                "routes.visual_review_routes.prepare_review_segments", return_value=(segments, {})
+            ), patch("routes.visual_review_routes.threading.Thread") as thread:
+                response = self.client.post(
+                    "/api/visual-review/start", json={"structure_job_id": "structure-job"}
+                )
+        finally:
+            resumed_job = _jobs.pop("review-job", None)
+
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertEqual(data["job_id"], "review-job")
+        self.assertTrue(data["resumed"])
+        self.assertEqual(data["done"], 1)
+        self.assertEqual(data["remaining"], 1)
+        self.assertEqual([item["id"] for item in resumed_job["results"]], ["segment-1"])
+        thread.return_value.start.assert_called_once()
+        with db.db_conn() as connection:
+            task = dict(connection.execute("SELECT * FROM tasks WHERE id='review-job'").fetchone())
+        self.assertEqual(task["status"], "running")
+        self.assertEqual(task["done"], 1)
+        self.assertEqual(task["total"], 2)
+        self.assertIsNone(task["error"])
+
+    def test_interrupted_database_status_overrides_stale_running_document(self):
+        self._login()
+        document = visual_review.load_json(self.review_path)
+        document["status"] = "running"
+        visual_review._write_json_atomic(self.review_path, document)
+        with db.db_conn() as connection:
+            connection.execute(
+                "UPDATE tasks SET status='error',error='服务重启，运行中任务已中断' WHERE id='review-job'"
+            )
+
+        response = self.client.get("/api/visual-review/review-job")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["status"], "error")
+        self.assertEqual(response.get_json()["error"], "服务重启，运行中任务已中断")
 
     def test_api_returns_auto_passed_and_suspected_segments_for_visual_matching(self):
         self._login()

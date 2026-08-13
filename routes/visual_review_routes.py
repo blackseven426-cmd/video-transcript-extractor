@@ -73,6 +73,7 @@ def _public_document(document, job_id):
     return {
         "job_id": job_id,
         "status": document.get("status", "unknown"),
+        "error": document.get("error", ""),
         "model": document.get("model", ""),
         "non_ai_threshold": document.get("non_ai_threshold", NON_AI_THRESHOLD),
         "auto_ai_threshold": document.get("auto_ai_threshold", AUTO_AI_THRESHOLD),
@@ -180,13 +181,21 @@ def start_visual_review():
     with db_conn() as connection:
         existing = connection.execute(
             "SELECT * FROM tasks WHERE user=? AND type='visual_review' AND input_path=? "
-            "AND status IN ('running','done','partial') ORDER BY created_at DESC LIMIT 1",
+            "AND status IN ('running','done','partial','error') ORDER BY created_at DESC LIMIT 1",
             (owner, structure_path),
         ).fetchone()
     if existing:
         existing = dict(existing)
         existing_path = existing.get("out_path") or ""
-        if existing["status"] == "running" or (existing_path and os.path.isfile(existing_path)):
+        live_job = _jobs.get(existing["id"])
+        if existing["status"] == "running" and live_job and live_job.get("status") == "running":
+            return jsonify({
+                "job_id": existing["id"],
+                "status": existing["status"],
+                "reused": True,
+                "total": existing.get("total", 0),
+            })
+        if existing["status"] == "done" and existing_path and os.path.isfile(existing_path):
             return jsonify({
                 "job_id": existing["id"],
                 "status": existing["status"],
@@ -202,21 +211,49 @@ def start_visual_review():
         return jsonify({"error": "结构化结果中没有可审核的语义段"}), 400
 
     job_dir = os.path.dirname(os.path.abspath(manifest_path))
-    job_id = str(uuid.uuid4())
-    review_path = os.path.join(job_dir, "visual_review", f"review_{structure_job_id}.json")
-    with db_conn() as connection:
-        connection.execute(
-            "INSERT INTO tasks(id,user,type,title,status,created_at,updated_at,total,done,input_path,out_path,job_dir) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-            (
-                job_id, owner, "visual_review", "AI 画面审核", "running", _now(), _now(),
-                len(segments), 0, structure_path, review_path, job_dir,
-            ),
-        )
+    resumed = bool(
+        existing and existing.get("out_path") and os.path.isfile(existing["out_path"])
+        and existing.get("status") in {"running", "partial", "error"}
+    )
+    if resumed:
+        job_id = existing["id"]
+        review_path = existing["out_path"]
+        try:
+            saved_document = load_json(review_path)
+        except Exception as error:
+            return jsonify({"error": f"读取已有审核进度失败：{error}"}), 500
+        current_ids = {str(item.get("id") or "") for item in segments}
+        saved_by_id = {
+            str(item.get("id") or ""): item
+            for item in saved_document.get("segments") or []
+            if str(item.get("id") or "") in current_ids
+        }
+        saved_results = list(saved_by_id.values())
+        saved_count = len(saved_results)
+        with db_conn() as connection:
+            connection.execute(
+                "UPDATE tasks SET status='running',updated_at=?,total=?,done=?,error=NULL,out_path=?,job_dir=? "
+                "WHERE id=?",
+                (_now(), len(segments), saved_count, review_path, job_dir, job_id),
+            )
+    else:
+        job_id = str(uuid.uuid4())
+        review_path = os.path.join(job_dir, "visual_review", f"review_{structure_job_id}.json")
+        saved_results = []
+        saved_count = 0
+        with db_conn() as connection:
+            connection.execute(
+                "INSERT INTO tasks(id,user,type,title,status,created_at,updated_at,total,done,input_path,out_path,job_dir) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    job_id, owner, "visual_review", "AI 画面审核", "running", _now(), _now(),
+                    len(segments), 0, structure_path, review_path, job_dir,
+                ),
+            )
     _jobs[job_id] = {
         "id": job_id,
         "queue": queue.Queue(),
-        "results": [],
+        "results": list(saved_results),
         "status": "running",
         "stop": False,
         "paused": False,
@@ -230,15 +267,20 @@ def start_visual_review():
         "job_dir": job_dir,
         "review_path": review_path,
         "structure_job_id": structure_job_id,
+        "resume": resumed,
     }
     threading.Thread(target=run_visual_review, args=(job_id, config), daemon=True).start()
+    remaining = max(0, len(segments) - saved_count)
     return jsonify({
         "job_id": job_id,
         "status": "running",
         "reused": False,
+        "resumed": resumed,
+        "done": saved_count,
+        "remaining": remaining,
         "total": len(segments),
-        "estimated_cost_min": round(len(segments) * 0.016, 2),
-        "estimated_cost_max": round(len(segments) * 0.029, 2),
+        "estimated_cost_min": round(remaining * 0.016, 2),
+        "estimated_cost_max": round(remaining * 0.029, 2),
         "warnings": warnings,
         "model": KIMI_VISION_MODEL,
     })
@@ -254,13 +296,22 @@ def visual_review_detail(job_id):
         return jsonify({
             "job_id": job_id,
             "status": task.get("status", "running"),
+            "error": task.get("error") or "",
+            "done": int(task.get("done") or 0),
+            "total": int(task.get("total") or 0),
             "summary": {"total": task.get("total", 0), "auto_passed": 0, "needs_review": 0, "reviewed": 0, "pending": 0},
             "segments": [],
             "audio_reviews": [],
             "ai_type_labels": list_ai_type_labels(selectable_only=True),
         })
     try:
-        return jsonify(_public_document(load_json(path), job_id))
+        document = load_json(path)
+        document["status"] = task.get("status") or document.get("status", "unknown")
+        document["error"] = task.get("error") or ""
+        payload = _public_document(document, job_id)
+        payload["done"] = int(task.get("done") or 0)
+        payload["total"] = int(task.get("total") or 0)
+        return jsonify(payload)
     except Exception as error:
         return jsonify({"error": f"读取审核结果失败：{error}"}), 500
 
