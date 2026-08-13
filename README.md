@@ -126,6 +126,14 @@ $env:Path = "$PWD\.venv\Scripts;$env:Path"
 
 访问 `http://localhost:5678`。更详细的系统部署说明见 [Windows 部署说明](部署说明.md) 和 [macOS 部署说明](部署说明-macOS.md)，其中若与本 README 冲突，以当前代码和本 README 为准。
 
+如需在画面审核完成后自动执行本地 AI 音频初筛，请先把最新代码同步到实际部署目录，再用管理员 PowerShell 运行：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\setup_visual_review_audio.ps1 -AppDir D:\ai-hub
+```
+
+脚本会在现有 `.venv` 安装 CPU 版 PyTorch，校验随代码提供的 NAVER AASIST-L 固定版本模型，并自动写入 `.env`。完成后重启 AI HUB。模型结果仅用于初筛，疑似 AI 或结果不一致的音频仍需人工试听确认。
+
 ### 启动前检查
 
 ```bash
