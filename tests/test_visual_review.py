@@ -1,5 +1,6 @@
 import json
 import os
+import queue
 import tempfile
 import unittest
 from io import BytesIO
@@ -11,6 +12,7 @@ from PIL import Image
 import db
 from app import app
 from services import visual_review
+from task_queue import _jobs
 
 
 class VisualReviewMappingTests(unittest.TestCase):
@@ -333,6 +335,18 @@ class VisualReviewRouteTests(unittest.TestCase):
         with self.client.session_transaction() as flask_session:
             flask_session["user"] = username
             flask_session["role"] = "internal"
+
+    def test_progress_stream_closes_cleanly_when_client_disconnects(self):
+        self._login()
+        progress = queue.Queue()
+        progress.put({"type": "result", "current": 1})
+        _jobs["review-job"] = {"queue": progress}
+        try:
+            response = self.client.get("/stream/review-job", buffered=False)
+            self.assertIn(b'"type": "result"', next(response.response))
+            response.close()
+        finally:
+            _jobs.pop("review-job", None)
 
     def test_api_returns_auto_passed_and_suspected_segments_for_visual_matching(self):
         self._login()

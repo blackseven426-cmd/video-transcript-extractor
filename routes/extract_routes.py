@@ -211,7 +211,7 @@ def stream(job_id):
                 yield f"data: {json.dumps(msg, ensure_ascii=False)}\n\n"
                 if msg.get("type") == "done":
                     break
-            except:
+            except queue.Empty:
                 yield 'data: {"type":"ping"}\n\n'
     return Response(generate(), mimetype="text/event-stream",
                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

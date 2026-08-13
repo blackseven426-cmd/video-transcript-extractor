@@ -13,7 +13,7 @@ let _analysis_done = false;
 let lastAnalysis = null;
 let struJobId = null, struEs = null, struCount = 0, struTotal = 0;
 let hasKimiVisual = false, kimiVisualModel = 'kimi-k2.6';
-let visualReviewJobId = null, visualReviewEs = null, visualReviewItems = [];
+let visualReviewJobId = null, visualReviewEs = null, visualReviewReconnectTimer = null, visualReviewItems = [];
 let visualReviewSelectedId = null, visualReviewTypeLabels = [], visualReviewAudioItems = [];
 let visualReviewAudioTypeLabel = 'AI音频';
 let visualReviewFilter = 'pending', currentUserIsAdmin = false;
@@ -541,6 +541,8 @@ function startStructure() {
   visualReviewItems = [];
   visualReviewSelectedId = null;
   visualReviewJobId = null;
+  if (visualReviewEs) { visualReviewEs.close(); visualReviewEs = null; }
+  if (visualReviewReconnectTimer) { clearTimeout(visualReviewReconnectTimer); visualReviewReconnectTimer = null; }
   localStorage.removeItem('visualReviewJobId');
   document.getElementById('structure-visual-workbench').style.display = 'none';
   document.getElementById('structure-visual-status').textContent = '结构化处理中，完成画面初筛后会补充每个结构的六帧拼图。';
@@ -869,10 +871,15 @@ async function startVisualReview() {
 
 function connectVisualReviewStream() {
   if (!visualReviewJobId) return;
+  if (visualReviewReconnectTimer) {
+    clearTimeout(visualReviewReconnectTimer);
+    visualReviewReconnectTimer = null;
+  }
   if (visualReviewEs) visualReviewEs.close();
-  visualReviewEs = new EventSource('/stream/' + visualReviewJobId);
+  const eventSource = new EventSource('/stream/' + visualReviewJobId);
+  visualReviewEs = eventSource;
   let done = 0, totalCount = 0;
-  visualReviewEs.onmessage = async event => {
+  eventSource.onmessage = async event => {
     const message = JSON.parse(event.data);
     if (message.type === 'total') {
       totalCount = message.total || 0;
@@ -883,14 +890,28 @@ function connectVisualReviewStream() {
       done = message.current || done + 1;
       document.getElementById('visual-review-status').textContent = `Kimi 初筛中 ${done}/${totalCount}`;
     } else if (message.type === 'done') {
-      visualReviewEs.close(); visualReviewEs = null;
+      eventSource.close();
+      if (visualReviewEs === eventSource) visualReviewEs = null;
       document.getElementById('btn-visual-review').disabled = false;
       document.getElementById('btn-visual-review-stop').style.display = 'none';
       await loadVisualReview();
     }
   };
-  visualReviewEs.onerror = () => {
-    document.getElementById('visual-review-status').textContent = '进度连接已断开，可点击刷新查看已保存结果。';
+  eventSource.onerror = async () => {
+    if (visualReviewEs !== eventSource) return;
+    eventSource.close();
+    visualReviewEs = null;
+    document.getElementById('visual-review-status').textContent = '进度连接暂时断开，正在读取已保存进度并自动重连…';
+    let data = null;
+    try {
+      data = await loadVisualReview(false);
+    } catch (_) {}
+    if ((!data || data.status === 'running') && visualReviewJobId && !visualReviewEs) {
+      visualReviewReconnectTimer = setTimeout(() => {
+        visualReviewReconnectTimer = null;
+        connectVisualReviewStream();
+      }, 2000);
+    }
   };
 }
 
@@ -916,7 +937,7 @@ function updateVisualReviewSummary(summary) {
   if (entryStatus) entryStatus.textContent = `自动无 AI ${summary.auto_passed || 0} 段，自动有 AI ${summary.auto_ai || 0} 段。`;
 }
 
-async function loadVisualReview() {
+async function loadVisualReview(reconnectStream = true) {
   if (!visualReviewJobId) return;
   const response = await fetch('/api/visual-review/' + visualReviewJobId);
   const data = await response.json();
@@ -933,12 +954,18 @@ async function loadVisualReview() {
     data.status !== 'running' && visualReviewItems.length ? 'grid' : 'none';
   document.getElementById('btn-visual-review-export').style.display =
     data.status !== 'running' && visualReviewItems.length ? 'inline-block' : 'none';
+  document.getElementById('btn-visual-review').disabled = data.status === 'running' || !hasKimiVisual;
+  document.getElementById('btn-visual-review-stop').style.display = data.status === 'running' ? 'inline-block' : 'none';
+  if (reconnectStream && data.status === 'running' && !visualReviewEs && !visualReviewReconnectTimer) {
+    connectVisualReviewStream();
+  }
   renderStructureVisualWorkbench();
   renderVisualReviewQueue();
   const selected = visualReviewItems.find(item => item.id === visualReviewSelectedId)
     || visualReviewItems.find(item => ['needs_review','auto_ai'].includes(item.review_status) && !item.human_decision)
     || visualReviewItems[0];
   if (selected) selectVisualReview(selected.id);
+  return data;
 }
 
 async function exportVisualReviewWorkbook() {
