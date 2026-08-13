@@ -446,6 +446,7 @@ tr:hover td { background: rgba(0, 0, 0, 0.015); }
 .status-queued   { background: var(--warning-bg); color: var(--warning); border: 1px solid rgba(251, 191, 36, 0.2); }
 .status-done     { background: var(--success-bg); color: var(--success); border: 1px solid rgba(52, 211, 153, 0.2); }
 .status-partial  { background: var(--warning-bg); color: var(--warning); border: 1px solid rgba(251, 191, 36, 0.2); }
+.status-manual_review { background: var(--warning-bg); color: var(--warning); border: 1px solid rgba(251, 191, 36, 0.2); }
 .status-error    { background: var(--error-bg);   color: var(--error);   border: 1px solid rgba(248, 113, 113, 0.2); }
 .status-stopping { background: var(--warning-bg); color: var(--warning); border: 1px solid rgba(251, 191, 36, 0.2); }
 

@@ -659,7 +659,11 @@ def _audio_review_summary(document):
     return {
         "total": len(reviews),
         "auto_passed": sum(item.get("status") == "auto_passed" for item in reviews),
-        "needs_review": sum(item.get("status") in {"suspected_ai", "uncertain"} and not item.get("human_decision") for item in reviews),
+        "needs_review": sum(
+            item.get("status") in {"suspected_ai", "uncertain"}
+            and item.get("human_decision") not in {"confirmed_ai", "confirmed_no_ai"}
+            for item in reviews
+        ),
         "confirmed_ai": sum(item.get("human_decision") == "confirmed_ai" for item in reviews),
         "unrecognized": sum(item.get("status") in {"unrecognized", "not_configured"} for item in reviews),
     }
@@ -672,11 +676,13 @@ def summarize_review_document(document):
     unrecognized = sum(item.get("review_status") == "unrecognized" for item in segments)
     needs_review = sum(item.get("review_status") == "needs_review" for item in segments)
     reviewed = sum(
-        item.get("review_status") in {"needs_review", "auto_ai"} and bool(item.get("human_decision"))
+        item.get("review_status") in {"needs_review", "auto_ai"}
+        and item.get("human_decision") in {"confirmed_ai", "confirmed_no_ai"}
         for item in segments
     )
     pending_decision = sum(
-        item.get("review_status") == "needs_review" and not item.get("human_decision")
+        item.get("review_status") == "needs_review"
+        and item.get("human_decision") not in {"confirmed_ai", "confirmed_no_ai"}
         for item in segments
     )
     pending_type = sum(
@@ -695,6 +701,11 @@ def summarize_review_document(document):
         "pending": pending_decision + pending_type,
         "audio": _audio_review_summary(document),
     }
+
+
+def pending_human_review_count(document):
+    summary = summarize_review_document(document)
+    return int(summary.get("pending") or 0) + int((summary.get("audio") or {}).get("needs_review") or 0)
 
 
 def _unique_values(values):

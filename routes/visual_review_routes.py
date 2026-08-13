@@ -18,6 +18,7 @@ from services.visual_review import (
     list_ai_type_labels,
     load_json,
     prepare_review_segments,
+    pending_human_review_count,
     resolve_job_file,
     run_visual_review,
     source_manifest_path,
@@ -377,6 +378,9 @@ def export_visual_review(job_id):
         document = load_json(review_path)
         if document.get("status") == "running":
             return jsonify({"error": "请等待画面初筛结束后再导出"}), 409
+        pending = pending_human_review_count(document)
+        if pending:
+            return jsonify({"error": f"还有 {pending} 项待人工校对，完成后才能下载"}), 409
         output_path = export_review_workbook(
             structure_path,
             review_path,

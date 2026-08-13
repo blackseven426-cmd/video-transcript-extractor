@@ -357,9 +357,13 @@ function loadTasks() {
       body.innerHTML = tasks.map(t => {
         const done = t.done || 0, total = t.total || 0;
         const progress = total ? `${done}/${total}` : '-';
-        const st = escHtml(t.status || '');
-        const canDownload = t.out_path && ['done','partial'].includes(t.status);
-        const canOpen = ['queued','running','packing','stopping'].includes(t.status);
+        const isVisualReview = t.type === 'visual_review';
+        const needsManualReview = isVisualReview && t.status === 'done' && Number(t.review_pending || 0) > 0;
+        const st = escHtml(needsManualReview ? 'manual_review' : (t.status || ''));
+        const canDownload = !isVisualReview && t.out_path && ['done','partial'].includes(t.status);
+        const canOpen = !isVisualReview && ['queued','running','packing','stopping'].includes(t.status);
+        const canOpenVisualReview = isVisualReview && !t.review_ready;
+        const canDownloadVisualReview = isVisualReview && t.status === 'done' && t.review_ready;
         const isRemixFinal = t.type === 'remix_final';
         const isSplitTask = ['split_prepare','split_export'].includes(t.type);
         return `<tr>
@@ -372,6 +376,8 @@ function loadTasks() {
           <td title="${escHtml(t.title || '')}">${escHtml(t.title || '-')}</td>
           <td>
             ${canOpen ? `<button class="copy-btn" onclick="${isRemixFinal ? `openRemixTask('${t.id}')` : isSplitTask ? `openRemixSplitTask('${t.id}')` : `resumeTask('${t.id}')`}">查看进度</button>` : ''}
+            ${canOpenVisualReview ? `<button class="copy-btn" onclick="openVisualReviewTask('${t.id}')">${needsManualReview ? '去人工校对' : '查看详情'}</button>` : ''}
+            ${canDownloadVisualReview ? `<button class="copy-btn" onclick="location.href='/api/visual-review/${t.id}/export'">下载</button>` : ''}
             ${canDownload ? `<button class="copy-btn" onclick="location.href='/download/${t.id}'">${isRemixFinal ? '下载 ZIP' : '下载'}</button>` : ''}
           </td>
         </tr>`;
@@ -379,7 +385,7 @@ function loadTasks() {
     });
 }
 function statusText(s) {
-  return ({queued:'排队中', running:'处理中', packing:'打包中', stopping:'停止中', done:'已完成', partial:'部分完成', error:'失败'})[s] || s;
+  return ({queued:'排队中', running:'处理中', packing:'打包中', stopping:'停止中', done:'已完成', partial:'部分完成', error:'失败', manual_review:'待人工校对'})[s] || s;
 }
 function taskTypeText(type) {
   return ({extract:'文案提取', structure:'文案结构化', visual_review:'AI 画面审核', script_gen:'脚本生成', auto_edit:'旧版自动剪辑', remix_final:'混剪成片', split_prepare:'画面拆分预处理', split_export:'画面拆分导出'})[type] || type;
@@ -615,6 +621,13 @@ function struAppend(row) {
   renderStructureVisualWorkbench();
 }
 
+function openVisualReviewTask(id) {
+  visualReviewJobId = id;
+  visualReviewSelectedId = null;
+  localStorage.setItem('visualReviewJobId', id);
+  openVisualReviewWorkspace();
+}
+
 function structureRowKey(row, fallbackIndex=0) {
   return String(row?.['素材ID'] || `row-${row?._row_order ?? fallbackIndex}`);
 }
@@ -821,6 +834,10 @@ function vrFormatTime(ms) {
   return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}.${String(milli).padStart(3, '0')}`;
 }
 
+function isFinalVisualReviewDecision(decision) {
+  return ['confirmed_ai','confirmed_no_ai'].includes(decision);
+}
+
 function openVisualReviewWorkspace() {
   switchView('visual-review');
   const model = document.getElementById('visual-review-model-name');
@@ -925,18 +942,21 @@ function stopVisualReview() {
 
 function updateVisualReviewSummary(summary) {
   summary = summary || {};
+  const pending = Number(summary.pending || 0) + Number(summary.audio?.needs_review || 0);
   document.getElementById('visual-review-summary').style.display = 'grid';
   document.getElementById('vr-total').textContent = summary.total || 0;
   document.getElementById('vr-auto').textContent = summary.auto_passed || 0;
   document.getElementById('vr-auto-ai').textContent = summary.auto_ai || 0;
   document.getElementById('vr-reviewed').textContent = summary.reviewed || 0;
-  document.getElementById('vr-pending').textContent = summary.pending || 0;
+  document.getElementById('vr-pending').textContent = pending;
   document.getElementById('vr-unrecognized').textContent = summary.unrecognized || 0;
-  document.getElementById('visual-review-count').textContent = `${summary.pending || 0} 待人工`;
+  document.getElementById('visual-review-count').textContent = `${pending} 待人工`;
   const entryCount = document.getElementById('visual-review-entry-count');
   const entryStatus = document.getElementById('visual-review-entry-status');
-  if (entryCount) entryCount.textContent = `${summary.pending || 0} 待审核`;
+  const exportButton = document.getElementById('btn-visual-review-export');
+  if (entryCount) entryCount.textContent = `${pending} 待审核`;
   if (entryStatus) entryStatus.textContent = `自动无 AI ${summary.auto_passed || 0} 段，自动有 AI ${summary.auto_ai || 0} 段。`;
+  if (exportButton && pending === 0 && visualReviewItems.length) exportButton.style.display = 'inline-block';
 }
 
 async function loadVisualReview(reconnectStream = true) {
@@ -957,11 +977,13 @@ async function loadVisualReview(reconnectStream = true) {
         ? `上次初筛已中断${data.error ? `：${data.error}` : ''}，可点击开始继续`
         : 'AI 初筛完成';
   document.getElementById('visual-review-status').textContent =
-    `${status}：自动无 AI ${data.summary?.auto_passed || 0} 段，自动有 AI ${data.summary?.auto_ai || 0} 段，${data.summary?.pending || 0} 段待处理。`;
+    `${status}：自动无 AI ${data.summary?.auto_passed || 0} 段，自动有 AI ${data.summary?.auto_ai || 0} 段，${Number(data.summary?.pending || 0) + Number(data.summary?.audio?.needs_review || 0)} 项待人工校对。`;
   document.getElementById('visual-review-workspace').style.display =
     data.status !== 'running' && visualReviewItems.length ? 'grid' : 'none';
   document.getElementById('btn-visual-review-export').style.display =
-    data.status !== 'running' && visualReviewItems.length ? 'inline-block' : 'none';
+    data.status === 'done' && visualReviewItems.length
+      && Number(data.summary?.pending || 0) + Number(data.summary?.audio?.needs_review || 0) === 0
+      ? 'inline-block' : 'none';
   document.getElementById('btn-visual-review').disabled = data.status === 'running' || !hasKimiVisual;
   document.getElementById('btn-visual-review-stop').style.display = data.status === 'running' ? 'inline-block' : 'none';
   if (reconnectStream && data.status === 'running' && !visualReviewEs && !visualReviewReconnectTimer) {
@@ -970,7 +992,7 @@ async function loadVisualReview(reconnectStream = true) {
   renderStructureVisualWorkbench();
   renderVisualReviewQueue();
   const selected = visualReviewItems.find(item => item.id === visualReviewSelectedId)
-    || visualReviewItems.find(item => ['needs_review','auto_ai'].includes(item.review_status) && !item.human_decision)
+    || visualReviewItems.find(item => ['needs_review','auto_ai'].includes(item.review_status) && !isFinalVisualReviewDecision(item.human_decision))
     || visualReviewItems[0];
   if (selected) selectVisualReview(selected.id);
   return data;
@@ -1020,14 +1042,14 @@ function renderVisualReviewQueue() {
   const visible = visualReviewItems.filter(item => {
     if (visualReviewFilter === 'all') return true;
     if (visualReviewFilter === 'pending') {
-      return (item.review_status === 'needs_review' && !item.human_decision)
+      return (item.review_status === 'needs_review' && !isFinalVisualReviewDecision(item.human_decision))
         || (item.review_status === 'auto_ai' && !(item.human_types || []).length);
     }
     return item.review_status === visualReviewFilter;
   });
-  const sorted = [...visible].sort((a, b) => Number(!!a.human_decision) - Number(!!b.human_decision));
+  const sorted = [...visible].sort((a, b) => Number(isFinalVisualReviewDecision(a.human_decision)) - Number(isFinalVisualReviewDecision(b.human_decision)));
   const pending = visualReviewItems.filter(item =>
-    (item.review_status === 'needs_review' && !item.human_decision)
+    (item.review_status === 'needs_review' && !isFinalVisualReviewDecision(item.human_decision))
     || (item.review_status === 'auto_ai' && !(item.human_types || []).length)
   ).length;
   document.getElementById('vr-queue-caption').textContent = `${sorted.length} 条画面 · ${pending} 条待审核`;
@@ -1038,9 +1060,11 @@ function renderVisualReviewQueue() {
   const labelMap = Object.fromEntries(visualReviewTypeLabels.map(item => [item.id, item.name]));
   queue.innerHTML = sorted.map(item => {
     const types = (item.human_types || []).map(type => labelMap[type] || type).join('、');
-    const reviewed = item.human_decision ? ' reviewed' : '';
+    const reviewed = isFinalVisualReviewDecision(item.human_decision) ? ' reviewed' : '';
     const active = item.id === visualReviewSelectedId ? ' active' : '';
-    const badge = item.human_decision
+    const badge = item.human_decision === 'uncertain'
+      ? '人工待定'
+      : item.human_decision
       ? '已复核'
       : item.review_status === 'auto_passed'
         ? '自动无 AI'
@@ -1174,11 +1198,15 @@ async function saveVisualReview(decision, typeAction = 'manual') {
   renderVisualReviewQueue();
   renderStructureVisualWorkbench();
   const next = visualReviewItems.find(segment =>
-    (segment.review_status === 'needs_review' && !segment.human_decision)
-    || (segment.review_status === 'auto_ai' && !(segment.human_types || []).length)
+    segment.id !== item.id && (
+      (segment.review_status === 'needs_review' && !isFinalVisualReviewDecision(segment.human_decision))
+      || (segment.review_status === 'auto_ai' && !(segment.human_types || []).length)
+    )
   );
   if (next) selectVisualReview(next.id);
-  else document.getElementById('visual-review-status').textContent = '所有画面待处理项均已完成。';
+  else document.getElementById('visual-review-status').textContent = decision === 'uncertain'
+    ? '当前片段仍为人工待定，确认结论后才能完成审核。'
+    : '所有画面待处理项均已完成。';
 }
 
 async function saveVisualAudioReview(decision) {

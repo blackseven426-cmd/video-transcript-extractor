@@ -47,6 +47,29 @@ def _make_readable_jobdir(src_excel_path):
     return path
 
 
+def _attach_visual_review_state(rows):
+    from services.visual_review import load_json, pending_human_review_count
+
+    for row in rows:
+        if row.get("type") != "visual_review":
+            continue
+        row["review_pending"] = None
+        row["review_ready"] = False
+        if row.get("status") != "done":
+            continue
+        review_path = row.get("out_path") or ""
+        if not review_path or not os.path.isfile(review_path):
+            continue
+        try:
+            document = load_json(review_path)
+            pending = pending_human_review_count(document)
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+        row["review_pending"] = pending
+        row["review_ready"] = pending == 0 and bool(document.get("segments"))
+    return rows
+
+
 def _copy_input_to_jobdir(job_dir, path):
     src = _clean_path(path)
     if not src or not os.path.exists(src):
@@ -318,6 +341,7 @@ def tasks():
         params = (session["user"], *sorted(REMIX_TASK_TYPES))
         with db_conn() as conn:
             rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+        _attach_visual_review_state(rows)
         for row in rows:
             row.pop("input_path", None)
             row.pop("out_path", None)
@@ -327,6 +351,7 @@ def tasks():
     sql = "SELECT * FROM tasks ORDER BY created_at DESC LIMIT 100" if session.get("user") == "admin" else "SELECT * FROM tasks WHERE user=? ORDER BY created_at DESC LIMIT 100"
     with db_conn() as conn:
         rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+    _attach_visual_review_state(rows)
     return jsonify({"tasks": rows})
 
 

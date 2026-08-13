@@ -318,6 +318,21 @@ class AudioScreeningTests(unittest.TestCase):
         self.assertEqual(reviews[0]["status"], "suspected_ai")
         self.assertEqual(reviews[0]["ai_probability"], 0.82)
 
+    def test_uncertain_human_decisions_remain_pending(self):
+        document = {
+            "segments": [{
+                "review_status": "needs_review",
+                "human_decision": "uncertain",
+                "human_types": [],
+            }],
+            "audio_reviews": [{
+                "status": "suspected_ai",
+                "human_decision": "uncertain",
+            }],
+        }
+
+        self.assertEqual(visual_review.pending_human_review_count(document), 2)
+
 
 class VisualReviewRouteTests(unittest.TestCase):
     def setUp(self):
@@ -493,6 +508,16 @@ class VisualReviewRouteTests(unittest.TestCase):
         self.assertNotIn("contact_sheet_relpath", data["segments"][0])
         self.assertTrue(data["segments"][0]["contact_sheet_url"].endswith("/contact/auto"))
 
+    def test_task_list_marks_review_pending_until_visual_and_audio_are_checked(self):
+        self._login()
+
+        response = self.client.get("/tasks")
+
+        self.assertEqual(response.status_code, 200)
+        task = next(item for item in response.get_json()["tasks"] if item["id"] == "review-job")
+        self.assertEqual(task["review_pending"], 2)
+        self.assertFalse(task["review_ready"])
+
     def test_document_workbench_contains_visual_review_panel(self):
         self._login()
         response = self.client.get("/")
@@ -582,6 +607,11 @@ class VisualReviewRouteTests(unittest.TestCase):
         )
         self.assertEqual(audio_saved.status_code, 200)
 
+        tasks_response = self.client.get("/tasks")
+        task = next(item for item in tasks_response.get_json()["tasks"] if item["id"] == "review-job")
+        self.assertEqual(task["review_pending"], 0)
+        self.assertTrue(task["review_ready"])
+
         response = self.client.get("/api/visual-review/review-job/export")
         self.assertEqual(response.status_code, 200)
         self.assertIn("Sheet1-%E7%BB%93%E6%9E%84%E5%8C%96-%E7%94%BB%E9%9D%A2%E5%AE%A1%E6%A0%B8.xlsx", response.headers["Content-Disposition"])
@@ -607,6 +637,14 @@ class VisualReviewRouteTests(unittest.TestCase):
         self.assertEqual(workbook["_AI类型字典"].sheet_state, "veryHidden")
         workbook.close()
         response.close()
+
+    def test_export_is_blocked_while_human_review_is_pending(self):
+        self._login()
+
+        response = self.client.get("/api/visual-review/review-job/export")
+
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("还有 2 项待人工校对", response.get_json()["error"])
 
     def test_owner_video_preview_supports_range_requests(self):
         self._login()
